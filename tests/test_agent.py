@@ -1,0 +1,214 @@
+from collections.abc import Sequence
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from openai import OpenAI
+from openai.types.chat import ChatCompletion, ChatCompletionMessageCustomToolCall, ChatCompletionMessageFunctionToolCall
+from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCallUnion
+
+from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult, SandboxRunner
+
+
+def tool_call(code :str = 'print(42)', *, call_id :str = 'call-1', name :str = 'python') -> ChatCompletionMessageFunctionToolCall:
+    return ChatCompletionMessageFunctionToolCall.model_validate({
+        'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps({'code': code})},
+    })
+
+
+def completion(content :str|None = None, *, calls :Sequence[ChatCompletionMessageToolCallUnion]|None = None) -> ChatCompletion:
+    return ChatCompletion.model_validate({
+        'id': 'completion-1', 'created': 0, 'model': 'test-model', 'object': 'chat.completion',
+        'choices': [{
+            'index': 0, 'finish_reason': 'tool_calls' if calls else 'stop',
+            'message': {'role': 'assistant', 'content': content, 'tool_calls': calls},
+        }],
+    })
+
+
+RESULT :SandboxResult = {'output': '42\n', 'exit_code': 0, 'timed_out': False, 'output_limit_exceeded': False, 'oom_killed': False}
+
+
+class AgentTests(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.client = OpenAI(api_key='test-key')
+        self.addCleanup(self.client.close)
+        self.create = self.enterContext(patch.object(self.client.chat.completions, 'create'))
+        self.agent = Agent(AgentConfig(), client=self.client)
+        self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run', return_value=RESULT))
+
+    def test_multi_turn_history_and_reset(self) -> None:
+        self.create.side_effect = [completion('first answer'), completion('second answer')]
+        chat = self.agent.new_chat()
+        self.assertEqual(chat.run('first question'), 'first answer')
+        self.assertEqual(chat.run('second question'), 'second answer')
+        self.assertEqual([message['role'] for message in chat.messages], ['system', 'user', 'assistant', 'user', 'assistant'])
+        self.assertEqual(chat.messages[2].get('content'), 'first answer')
+        sent = self.create.call_args.kwargs
+        self.assertEqual(sent['messages'][2]['content'], 'first answer')
+        self.assertEqual(sent['model'], self.agent.config.llm.model)
+        self.assertEqual(sent['tools'][0]['function']['name'], 'python')
+        snapshot = chat.messages
+        snapshot[0]['content'] = 'mutated'
+        snapshot.clear()
+        self.assertEqual(len(chat.messages), 5)
+        self.assertEqual(chat.messages[0].get('content'), self.agent.config.system_prompt)
+        chat.reset()
+        self.assertEqual(chat.messages, [{'role': 'system', 'content': self.agent.config.system_prompt}])
+
+    def test_chat_isolation_and_single_turn_ask(self) -> None:
+        self.create.side_effect = [completion('one'), completion('two'), completion('three')]
+        first = self.agent.new_chat(system_prompt='custom')
+        second = self.agent.new_chat()
+        self.assertEqual(first.run('a'), 'one')
+        self.assertEqual(second.messages, [{'role': 'system', 'content': self.agent.config.system_prompt}])
+        self.assertEqual(first.messages[0].get('content'), 'custom')
+        self.assertEqual(self.agent.ask('b'), 'two')
+        self.assertEqual(self.agent.ask('c'), 'three')
+        self.assertTrue(all(len(call.kwargs['messages']) == 3 for call in self.create.call_args_list))
+
+    def test_tool_round_trip_and_history(self) -> None:
+        calls = [tool_call(), tool_call('print("é")', call_id='call-2')]
+        self.create.side_effect = [completion('working', calls=calls), completion('done'), completion('follow-up')]
+        chat = self.agent.new_chat()
+        self.assertEqual(chat.run('calculate'), 'done')
+        self.assertEqual(self.run_tool.call_count, 2)
+        self.assertEqual(self.run_tool.call_args.args, ('print("é")',))
+        messages = chat.messages
+        self.assertEqual([message['role'] for message in messages], ['system', 'user', 'assistant', 'tool', 'tool', 'assistant'])
+        assistant = messages[2]
+        self.assertEqual(assistant.get('content'), 'working')
+        self.assertEqual(messages[3], {'role': 'tool', 'tool_call_id': 'call-1', 'content': json.dumps(RESULT)})
+        self.assertEqual(messages[4]['role'], 'tool')
+        self.assertEqual(chat.run('and then?'), 'follow-up')
+        self.assertEqual(self.create.call_args.kwargs['messages'][2], assistant)
+
+    def test_empty_and_refused_responses(self) -> None:
+        refused = completion()
+        refused.choices[0].message.refusal = 'Cannot do that'
+        self.create.side_effect = [completion(), refused]
+        chat = self.agent.new_chat()
+        self.assertEqual(chat.run('empty'), '')
+        self.assertEqual(chat.messages[-1].get('content'), '')
+        self.assertEqual(self.agent.ask('refusal'), 'Cannot do that')
+
+    def test_invalid_tool_arguments(self) -> None:
+        for arguments in ('{', 'null', '[]', '{}', '{"code":1}', '{"code":"x","extra":0}', '{"code":true}'):
+            with self.subTest(arguments=arguments):
+                call = tool_call()
+                call.function.arguments = arguments
+                self.assertEqual(self.agent.dispatch(call), {'error': 'Expected valid JSON with exactly one string argument: code'})
+        self.assertEqual(self.agent.dispatch(tool_call(name='shell')), {'error': 'Unknown tool'})
+        self.assertEqual(self.agent.dispatch(tool_call('\x00')), {'error': 'Code must not contain NUL characters'})
+        self.assertEqual(self.agent.dispatch(tool_call('é' * 25_001)), {'error': 'Code exceeds the size limit in UTF-8 bytes'})
+        self.run_tool.assert_not_called()
+
+    def test_tool_error_can_be_corrected(self) -> None:
+        call = tool_call()
+        call.function.arguments = '{}'
+        self.create.side_effect = [completion(calls=[call]), completion(calls=[tool_call()]), completion('fixed')]
+        chat = self.agent.new_chat()
+        self.assertEqual(chat.run('try'), 'fixed')
+        self.assertIn('error', json.loads(str(chat.messages[3].get('content'))))
+        self.run_tool.assert_called_once_with('print(42)')
+
+    def test_step_budget_and_history_rollback(self) -> None:
+        agent = Agent(AgentConfig(max_steps=1), client=self.client, sandbox=self.agent.sandbox)
+        chat = agent.new_chat()
+        self.create.return_value = completion('previous')
+        chat.run('successful')
+        before = chat.messages
+        self.create.return_value = completion(calls=[tool_call()])
+        with self.assertRaisesRegex(AgentError, 'step limit'):
+            chat.run('loop')
+        self.assertEqual(chat.messages, before)
+        self.run_tool.assert_called_once()
+        self.create.return_value = completion('recovered')
+        self.assertEqual(chat.run('retry'), 'recovered')
+
+    def test_tool_budget_is_checked_before_batch_execution(self) -> None:
+        agent = Agent(AgentConfig(max_tool_calls=1), client=self.client, sandbox=self.agent.sandbox)
+        chat = agent.new_chat()
+        self.create.return_value = completion(calls=[tool_call(), tool_call(call_id='call-2')])
+        with self.assertRaisesRegex(AgentError, 'Tool-call budget'):
+            chat.run('too many')
+        self.run_tool.assert_not_called()
+        self.assertEqual(len(chat.messages), 1)
+
+    def test_tool_budget_is_cumulative_and_resets_per_turn(self) -> None:
+        agent = Agent(AgentConfig(max_tool_calls=1), client=self.client, sandbox=self.agent.sandbox)
+        chat = agent.new_chat()
+        self.create.side_effect = [completion(calls=[tool_call()]), completion(calls=[tool_call(call_id='call-2')])]
+        with self.assertRaisesRegex(AgentError, 'Tool-call budget'):
+            chat.run('loop')
+        self.assertEqual(self.run_tool.call_count, 1)
+        self.create.side_effect = [completion(calls=[tool_call()]), completion('ok'), completion(calls=[tool_call()]), completion('ok')]
+        self.assertEqual(chat.run('one'), 'ok')
+        self.assertEqual(chat.run('two'), 'ok')
+
+    def test_bad_responses_do_not_execute_tools_or_change_history(self) -> None:
+        no_choices = completion()
+        no_choices.choices = []
+        many_choices = completion()
+        many_choices.choices *= 2
+        truncated = completion(calls=[tool_call()])
+        truncated.choices[0].finish_reason = 'length'
+        missing_calls = completion()
+        missing_calls.choices[0].finish_reason = 'tool_calls'
+        custom = completion(calls=[ChatCompletionMessageCustomToolCall.model_validate({
+            'id': 'x', 'type': 'custom', 'custom': {'name': 'shell', 'input': 'ls'},
+        })])
+        for response in (no_choices, many_choices, truncated, missing_calls, custom,
+                         completion(calls=[tool_call(call_id='')]), completion(calls=[tool_call(), tool_call()])):
+            with self.subTest(response=response):
+                chat = self.agent.new_chat()
+                self.create.return_value = response
+                with self.assertRaises(AgentError):
+                    chat.run('invalid')
+                self.assertEqual(len(chat.messages), 1)
+        self.run_tool.assert_not_called()
+
+    def test_transport_and_sandbox_errors_propagate(self) -> None:
+        chat = self.agent.new_chat()
+        self.create.side_effect = RuntimeError('offline')
+        with self.assertRaisesRegex(RuntimeError, 'offline'):
+            chat.run('a')
+        self.create.side_effect = None
+        self.create.return_value = completion(calls=[tool_call()])
+        self.run_tool.side_effect = RuntimeError('Docker failed')
+        with self.assertRaisesRegex(RuntimeError, 'Docker failed'):
+            chat.run('b')
+        self.assertEqual(len(chat.messages), 1)
+
+    def test_owned_client_configuration_and_cleanup(self) -> None:
+        config = AgentConfig.model_validate({'llm': {'base_url': 'http://example.test/v1', 'api_key': 'secret', 'timeout': 5}})
+        with patch('sb_py_agent.agent.OpenAI') as constructor:
+            with Agent(config) as agent:
+                constructor.assert_called_once_with(base_url='http://example.test/v1', api_key='secret', timeout=5.0, max_retries=0)
+                self.assertFalse(agent.closed)
+            agent.close()
+            self.assertTrue(agent.closed)
+            constructor.return_value.close.assert_called_once()
+            with self.assertRaisesRegex(RuntimeError, 'closed'):
+                self.enterContext(agent)
+
+    def test_environment_key_and_borrowed_client(self) -> None:
+        config = AgentConfig.model_validate({'llm': {'api_key_env': 'SB_AGENT_TEST_KEY'}})
+        with patch.dict(os.environ, {'SB_AGENT_TEST_KEY': 'env-secret'}), patch('sb_py_agent.agent.OpenAI') as constructor:
+            with Agent(config):
+                self.assertEqual(constructor.call_args.kwargs['api_key'], 'env-secret')
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(KeyError):
+            Agent(config)
+        with patch.object(self.client, 'close') as close:
+            with Agent(config, client=self.client) as agent:
+                chat = agent.new_chat()
+            close.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, 'closed'):
+                chat.run('late')
+
+    def test_sandbox_injection(self) -> None:
+        sandbox = SandboxRunner(SandboxConfig(code_limit=4))
+        agent = Agent(AgentConfig(), client=self.client, sandbox=sandbox)
+        self.assertEqual(agent.dispatch(tool_call('12345')), {'error': 'Code exceeds the size limit in UTF-8 bytes'})

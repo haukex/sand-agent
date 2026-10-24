@@ -1,0 +1,31 @@
+{
+  llm: {
+    base_url: 'http://localhost:8000/v1',
+    model: 'gemma-4-26b-a4b',
+    api_key: 'local',
+    // Set api_key_env to read a real key from the environment instead of this file.
+    // api_key_env: 'OPENAI_API_KEY',
+    timeout: 120.0,
+    max_retries: 0,
+  },
+  sandbox: {
+    // Relative to this configuration file. Create this directory before running tools.
+    workdir: './work',
+    // Must already be installed in the Docker daemon; the runner never pulls images.
+    image: 'python:3.13-trixie',
+    // Use 'runsc' after installing/configuring gVisor in the Docker daemon.
+    runtime: null,
+    time_limit: 30.0,
+    output_limit: 65536,
+    code_limit: 50000,
+    docker_timeout: 10,
+    memory_limit: 536870912,
+    nano_cpus: 1000000000,
+    pids_limit: 64,
+  },
+  max_steps: 12,
+  max_tool_calls: 12,
+  // --verbose enables both for a single invocation. Diagnostics go to stderr.
+  print_thinking: false,
+  print_tool_calls: false,
+}

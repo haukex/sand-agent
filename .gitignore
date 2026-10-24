@@ -1,0 +1,12 @@
+/.devcontainer/.devpod-internal/
+.venv*/
+__pycache__/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+/dist/
+/*.egg-info/
+/.tmp_pyright_config-*.json
+/config.json5
+/work/

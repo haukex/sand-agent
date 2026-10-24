@@ -1,0 +1,35 @@
+# https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions
+# This file is based on https://github.com/haukex/my-py-template/blob/main/.github/workflows/tests.yml
+name: Full Python Tests, Lint, and Coverage
+on:
+  push:
+    # only on commits, not on tags
+    branches:
+      - '**'
+  pull_request:
+jobs:
+  tests:
+    name: CPython 3.14 on Ubuntu
+    runs-on: Ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.14
+          allow-prereleases: true
+          # https://github.com/actions/setup-python#caching-packages-dependencies
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install dependencies
+        run: make installdeps
+      - name: Run checks and lint
+        run: make smoke-checks ver-checks
+      - name: Run nix-checks and shellcheck
+        run: make nix-checks shellcheck
+      - name: Tests and Coverage
+        run: make coverage
+# spell-checker: ignore shellcheck installdeps pyproject

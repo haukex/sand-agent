@@ -1,0 +1,139 @@
+Sandboxed Python AI Agent
+=========================
+
+This repository is largely AI-generated.
+
+A synchronous tool-calling agent for an OpenAI-compatible Chat Completions server.
+Python code runs in a new restricted Docker container for every tool call. Files in
+the configured workspace persist; Python variables do not.
+
+Requires Python 3.14+, Linux or WSL, a reachable Docker daemon, and an LLM server
+with function calling support. Run the harness as a non-root user with Docker
+access. The workspace must exist and be writable by that user's UID/GID inside
+the container. With a remote daemon, the bind-mount path must exist on the daemon's
+host as well. The daemon must support memory, swap, PID, and CPU limits; the runner
+rejects unsupported daemons and discarded resource limits before starting code.
+
+```sh
+python -m pip install -e .
+cp config.example.json5 config.json5
+mkdir -p work
+docker pull python:3.13-trixie
+python -m sb_py_agent --config config.json5 'List the files in /work.'
+```
+
+Edit `config.json5` to set the server URL, model, API key, workspace, image, and
+runtime. The runner only uses images already installed in Docker. Set
+`llm.api_key_env` to an environment variable name to read a key from that variable
+instead of `llm.api_key`. A missing variable fails at agent construction. Local
+`config.json5` and `work/` are ignored by Git.
+
+The same command is installed as `sb-py-agent`. Omit the prompt to start an
+interactive conversation; Ctrl-D or Ctrl-C exits.
+
+Add `-v` / `--verbose` to stream reasoning and display tool names, Python code,
+and tool results as the agent works:
+
+```sh
+sb-py-agent --verbose --config config.json5 'List the files in /work.'
+```
+
+Diagnostics go to stderr; the final answer goes to stdout. Reasoning is shown
+only when the server supplies `reasoning_content` in streaming responses, as in
+the LM Studio example; models/backends that omit it still work. Python calls are
+displayed in full before execution, after their streamed arguments are assembled.
+To enable either output independently or persist the preference, set the top-level
+`print_thinking` and/or `print_tool_calls` options in `config.json5` (both default
+to `false`). `--verbose` enables both. The library's `run()` still returns the
+final answer without printing it, so callers can display it once themselves.
+
+```python
+from sb_py_agent import Agent, AgentConfig
+
+with Agent(AgentConfig.from_file('config.json5')) as agent:
+    chat = agent.new_chat()
+    print(chat.run('Write the first ten Fibonacci numbers to /work/fib.txt.'))
+    print(chat.run('Read that file and calculate their sum.'))
+    history = chat.messages  # Independent snapshot, including tool calls/results.
+    chat.reset()            # Retains the system prompt and workspace files.
+    print(agent.ask('What is 2 + 2?'))  # A fresh, single-turn conversation.
+```
+
+`agent.new_chat(system_prompt='...')` creates an independent history with a custom
+system prompt. Chats from the same agent share the configured workspace. Calls
+on a chat must not overlap. Configuration can also be constructed directly with
+`AgentConfig`, `LLMConfig`, and `SandboxConfig`. An injected `OpenAI` client remains
+owned by its caller; a client constructed by `Agent` is closed by its context
+manager or `close()`.
+
+Backend metadata, including `reasoning_content` and tool-call thought signatures,
+is retained in history and sent back on subsequent requests, regardless of the
+diagnostic output settings. SDK parsing fields and streaming call indices are omitted.
+
+Configuration uses JSON5 (comments and trailing commas are supported) and Pydantic.
+Unknown options, duplicate keys, invalid types, and non-positive limits are rejected.
+Paths loaded from a file are relative to that file, and `~` is expanded. Relative
+paths supplied directly through `SandboxConfig` are relative to the working
+directory at execution time. API keys are masked in configuration representations.
+The example lists all server and sandbox options; `system_prompt` is an optional
+top-level override.
+
+`max_steps` limits model requests per user turn, including the final response.
+`max_tool_calls` independently limits tool calls, including invalid calls. A batch
+that would exceed the budget is rejected before any of its tools execute. Code
+and output limits count UTF-8 bytes. Invalid tool arguments are returned to the
+model as tool errors; execution results include output, exit status, timeout,
+output overflow, and OOM flags. Docker/transport failures, incomplete model
+responses, and exhausted budgets raise exceptions. Failed turns leave conversation
+history unchanged, but completed workspace writes persist. Output is captured through
+a direct attachment established before execution, independently of Docker log rotation.
+
+The main sandboxing goal is data protection: limit which host files generated code
+can read or modify, and block direct network access from that code. Containers
+have no external network, a read-only root filesystem, dropped
+capabilities, no privilege escalation, bounded resources/logs, and a writable
+workspace plus temporary storage. The workspace is writable by model-generated
+code, so choose a directory whose contents the agent may modify. Containers are
+removed after success and failure. Standard Docker isolation uses the host kernel;
+configure `sandbox.runtime: 'runsc'` to use gVisor where available.
+
+Without gVisor, code shares the Docker host's Linux kernel, so kernel or container
+runtime vulnerabilities may permit escape despite these restrictions. gVisor adds
+a userspace kernel that reduces exposure to the host kernel; it still depends on
+host security and resource controls, and does not eliminate escape risks or protect
+against hardware side channels. See the [gVisor security model](https://gvisor.dev/docs/architecture_guide/security/).
+Neither mode protects files exposed in `/work` from reads, overwrites, or deletion.
+The workspace has no disk quota, so disk exhaustion remains possible.
+
+Only put data the agent may access in `/work`. Tool results are sent by the
+harness to the configured LLM endpoint, and reasoning, code, and results may appear
+in verbose terminal output. Sandboxing therefore does not keep exposed data
+private from that endpoint or from anyone who can read the terminal output.
+
+Arbitrary third-party code may be deliberately hostile. For benign tasks with
+trusted inputs, LLM-generated code is less likely to be intentionally malicious;
+this is a threat-model assumption, not a security guarantee. Mistakes, adversarial
+prompts, or prompt injection through workspace files can still produce harmful
+code. Both kinds of code are treated as untrusted at the execution boundary.
+
+[gVisor's `runsc`](https://gvisor.dev/docs/user_guide/quick_start/docker/)
+is [currently](https://github.com/diogovalada/gvisor-docker-desktop-windows)
+not natively supported in Docker Desktop with WSL.
+
+Development checks (unit tests mock the model and Docker, requiring neither service):
+
+```sh
+python -m pip install -e . --group dev
+make test PYTHON3BIN=.venv3.14/bin/python
+```
+
+Run the separate integration suite against Docker and an installed
+`python:3.13-trixie` image (no AI host required):
+
+```sh
+.venv3.14/bin/python -m unittest -v tests.docker_test
+```
+
+The tool loop retains assistant tool calls before adding their corresponding tool
+results, following the [OpenAI function calling flow](https://developers.openai.com/api/docs/guides/function-calling).
+`basic_test.sh` demonstrates the underlying Docker restrictions directly.
