@@ -1,27 +1,32 @@
-"""Execute untrusted Python only in disposable, restricted Docker containers."""
+"""Execute untrusted Python and Bash in disposable, restricted Docker containers."""
 
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import closing
 from functools import partial
 import os
 import select
-from socket import SocketIO
+from socket import SocketIO, socket
 import struct
 from threading import Event
 import time
-from typing import Protocol, TypedDict
+from typing import Protocol
 from uuid import uuid4
 
 import docker
 from docker.errors import APIError, NotFound
 from docker.types import LogConfig, Mount, Ulimit
+from pydantic import BaseModel, ConfigDict
 from requests import Response
 
 from .config import SandboxConfig
 
-# spell: ignore healthcheck memswap nofile rprivate ulimits
+# spell: ignore healthcheck memswap nofile rprivate ulimits POLLIN Bxxx
 
-class SandboxResult(TypedDict):
+class SandboxResult(BaseModel):
+    """Combined stdout/stderr and the sandbox process's exit status."""
+
+    model_config = ConfigDict(extra='forbid', strict=True)
+
     output :str
     exit_code :int
     timed_out :bool
@@ -35,6 +40,21 @@ class _OutputSocket(Protocol):
     def settimeout(self, timeout :float, /) -> None: ...
 
 
+class _InputSocket(Protocol):
+    def close(self) -> None: ...
+    def send(self, data :memoryview, /) -> int: ...
+    def settimeout(self, timeout :float, /) -> None: ...
+
+
+def _close_stream(stream :SocketIO|_OutputSocket|_InputSocket) -> None:
+    # The response owns the socket; closing SocketIO first breaks HTTP cleanup.
+    response :Response|None = getattr(stream, '_response', None)
+    if response is not None:
+        response.close()
+    else:
+        stream.close()
+
+
 class _AttachedOutput:
     """Drain Docker's attachment independently of blocking control requests."""
 
@@ -42,8 +62,8 @@ class _AttachedOutput:
         self.stream = stream
         self.output = bytearray()
         self.exceeded = False
-        self._response :Response|None = getattr(stream, '_response', None)
         self._stop = Event()
+        self._input_future :Future[None]|None = None
         try:
             self._poller = select.poll()
             if isinstance(stream, SocketIO):
@@ -52,9 +72,9 @@ class _AttachedOutput:
                 # A partial TLS record must not block execution deadlines or cleanup.
                 stream.settimeout(0.1)
         except Exception:
-            self._close_stream()
+            _close_stream(self.stream)
             raise
-        self._executor = ThreadPoolExecutor(max_workers=1)
+        self._executor = ThreadPoolExecutor(max_workers=2)
         self._future = self._executor.submit(self._read, limit)
 
     @property
@@ -65,17 +85,44 @@ class _AttachedOutput:
         self._stop.set()
         try:
             self._future.result()
+            if self._input_future is not None:
+                self._input_future.result()
         finally:
             self._executor.shutdown()
 
-    def _close_stream(self) -> None:
-        # The response owns the socket; closing SocketIO first breaks HTTP cleanup.
-        if self._response is not None:
-            self._response.close()
-        else:
-            self.stream.close()
+    def feed(self, stream :SocketIO|_InputSocket, data :bytes) -> None:
+        self._input_future = self._executor.submit(self._write, stream, data)
+
+    def _write(self, stream :SocketIO|_InputSocket, data :bytes) -> None:
+        try:
+            if isinstance(stream, SocketIO):
+                # A duplicate socket supplies bounded send timeouts without changing the SDK's ownership.
+                with socket(fileno=os.dup(stream.fileno())) as writable:
+                    self._send(writable, data)
+            else:
+                self._send(stream, data)
+        finally:
+            # StdinOnce makes disconnecting this stdin-only attachment deliver EOF.
+            _close_stream(stream)
+
+    def _send(self, stream :_InputSocket, data :bytes) -> None:
+        stream.settimeout(0.1)
+        pending = memoryview(data)
+        while pending and not self._stop.is_set():
+            try:
+                sent = stream.send(pending[:64 * 1024])
+            except TimeoutError:
+                continue
+            except (BrokenPipeError, ConnectionResetError):
+                # A command may exit without consuming all its input.
+                return
+            if not sent:
+                raise OSError('Docker stdin socket closed during write')
+            pending = pending[sent:]
 
     def collect(self) -> None:
+        if self._input_future is not None and self._input_future.done():
+            self._input_future.result()
         if self.closed:
             time.sleep(0.1)
         else:
@@ -122,11 +169,11 @@ class _AttachedOutput:
                     del pending[:size]
                     remaining -= size
         finally:
-            self._close_stream()
+            _close_stream(self.stream)
 
 
 class SandboxRunner:
-    """Run fresh Python processes, sharing only the configured host workspace."""
+    """Run fresh processes, sharing only the configured host workspace."""
 
     def __init__(self, config :SandboxConfig):
         self.config = config
@@ -137,9 +184,22 @@ class SandboxRunner:
         if len(code.encode('utf-8')) > self.config.code_limit:
             raise ValueError('Code exceeds the size limit in UTF-8 bytes')
 
-    def run(self, code :str) -> SandboxResult:
-        """Execute Python; always remove the container and close its Docker client."""
+    def validate_stdin(self, stdin :str) -> None:
+        if len(stdin.encode('utf-8')) > self.config.stdin_limit:
+            raise ValueError('Stdin exceeds the size limit in UTF-8 bytes')
+
+    def run_py(self, code :str) -> SandboxResult:
+        """Execute Python in a fresh sandbox."""
         self.validate_code(code)
+        return self._run(['python', '-B', '-u', '-c', code])
+
+    def run_bash(self, code :str, stdin :str = '') -> SandboxResult:
+        """Execute Bash, supplying literal UTF-8 stdin followed by EOF."""
+        self.validate_code(code)
+        self.validate_stdin(stdin)
+        return self._run(['bash', '--noprofile', '--norc', '-c', code], stdin.encode('utf-8'))
+
+    def _run(self, command :list[str], stdin :bytes|None = None) -> SandboxResult:
         workdir = self.config.workdir.expanduser().resolve(strict=True)
         if not workdir.is_dir():
             raise ValueError('Sandbox workdir must be an existing directory')
@@ -165,8 +225,8 @@ class SandboxRunner:
             container = client.containers.create(
                 image=image.id,
                 name=container_name,
-                entrypoint=['python'],
-                command=['-B', '-u', '-c', code],
+                entrypoint=command[:1],
+                command=command[1:],
                 working_dir='/work',
                 user=f"{os.getuid()}:{os.getgid()}",
                 environment={'HOME': '/tmp', 'TMPDIR': '/tmp', 'PYTHONIOENCODING': 'utf-8'},
@@ -190,7 +250,7 @@ class SandboxRunner:
                 # Docker's "no" restart policy is supported but absent from the SDK stubs.
                 restart_policy={'Name': 'no'},  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
                 labels={'application': 'local-python-sandbox'},
-                stdin_open=False,
+                stdin_open=stdin is not None,
                 tty=False,
             )
             if any(container.attrs['HostConfig'].get(name) != value for name, value in {
@@ -205,6 +265,13 @@ class SandboxRunner:
                 # The SDK's attachment return type omits socket methods on supported transports.
                 _AttachedOutput(stream, self.config.output_limit),  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
             ) as output:
+                if stdin is not None:
+                    # Docker's attachment stubs leave the params argument untyped.
+                    stream = container.attach_socket(  # pyright: ignore[reportUnknownMemberType]
+                        params={'stdin': 1, 'stdout': 0, 'stderr': 0, 'stream': 1},
+                    )
+                    # The SDK's attachment return type omits socket methods on supported transports.
+                    output.feed(stream, stdin)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
                 deadline = time.monotonic() + self.config.time_limit
                 container.start()
                 timed_out = False
@@ -221,7 +288,7 @@ class SandboxRunner:
                             drain_deadline = time.monotonic() + self.config.docker_timeout
                     elif drain_deadline is None and (output.exceeded or time.monotonic() >= deadline):
                         timed_out = not output.exceeded
-                        # Release attachment backpressure before Docker waits for the process to die.
+                        # Release attachment back-pressure before Docker waits for the process to die.
                         output.close()
                         try:
                             container.kill()
@@ -237,14 +304,13 @@ class SandboxRunner:
                     output.collect()
                 container.wait(timeout=self.config.docker_timeout)
             container.reload()
-            state = container.attrs['State']
-            return {
-                'output': output.output.decode('utf-8', errors='replace'),
-                'exit_code': state['ExitCode'],
-                'timed_out': timed_out,
-                'output_limit_exceeded': output.exceeded,
-                'oom_killed': bool(state.get('OOMKilled', False)),
-            }
+            return SandboxResult(
+                output=output.output.decode('utf-8', errors='replace'),
+                exit_code=container.attrs['State']['ExitCode'],
+                timed_out=timed_out,
+                output_limit_exceeded=output.exceeded,
+                oom_killed=bool(container.attrs['State'].get('OOMKilled', False)),
+            )
         finally:
             # force=True also terminates a running container after errors.
             try:

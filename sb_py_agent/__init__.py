@@ -1,4 +1,4 @@
-"""A configurable LLM agent with a sandboxed Python tool."""
+"""A configurable LLM agent with sandboxed Python and Bash tools."""
 
 from .agent import Agent, AgentError, ChatSession
 from .config import AgentConfig, LLMConfig, SandboxConfig

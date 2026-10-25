@@ -18,7 +18,7 @@ from .test_agent import completion, tool_call
 
 # spell: ignore EROFS Privs
 
-class DockerTests(unittest.TestCase):
+class DockerFixture(unittest.TestCase):
 
     def setUp(self) -> None:
         # Pylint does not recognize that TestCase.enterContext registers cleanup, including on setup failure.
@@ -35,8 +35,11 @@ class DockerTests(unittest.TestCase):
             all=True, filters={'label': 'application=local-python-sandbox'})}
         self.assertEqual(after, self.before, 'Sandbox containers were left behind')
 
+
+class DockerTests(DockerFixture):
+
     def test_restrictions(self) -> None:
-        result = self.runner.run(
+        result = self.runner.run_py(
             'import errno, os\n'
             'from pathlib import Path\n'
             f"assert os.getuid() == {os.getuid()}\n"
@@ -53,13 +56,13 @@ class DockerTests(unittest.TestCase):
             "Path('workspace.txt').write_text('yes')\n"
             "print('restrictions verified')"
         )
-        self.assertEqual(result['exit_code'], 0, result['output'])
-        self.assertEqual(result['output'], 'restrictions verified\n')
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(result.output, 'restrictions verified\n')
         self.assertEqual((self.workdir / 'workspace.txt').read_text(encoding='utf-8'), 'yes')
 
     def test_network_unreachable(self) -> None:
         # A numeric documentation address avoids DNS and dependencies on external services.
-        result = self.runner.run(dedent("""\
+        result = self.runner.run_py(dedent("""\
             import errno, socket
             for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
                 with socket.socket(socket.AF_INET, kind) as connection:
@@ -72,25 +75,25 @@ class DockerTests(unittest.TestCase):
                         raise AssertionError('External network is reachable')
             print('external network blocked')
             """))
-        self.assertEqual(result['exit_code'], 0, result)
-        self.assertEqual(result['output'], 'external network blocked\n')
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.output, 'external network blocked\n')
 
     def test_host_files_not_mounted(self) -> None:
         with TemporaryDirectory(prefix='sb-py-agent-private-') as private:
             private_file = Path(private) / 'private.txt'
             private_file.write_text('host-only data', encoding='utf-8')
             (self.workdir / 'shared.txt').write_text('shared data', encoding='utf-8')
-            result = self.runner.run(
+            result = self.runner.run_py(
                 'from pathlib import Path\n'
                 f"assert not Path({str(private_file)!r}).exists()\n"
                 "assert Path('/work/shared.txt').read_text() == 'shared data'\n"
                 "print('host files isolated')"
             )
-        self.assertEqual(result['exit_code'], 0, result)
-        self.assertEqual(result['output'], 'host files isolated\n')
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.output, 'host files isolated\n')
 
     def test_process_limit(self) -> None:
-        result = SandboxRunner(SandboxConfig(workdir=self.workdir, pids_limit=8)).run(dedent("""\
+        result = SandboxRunner(SandboxConfig(workdir=self.workdir, pids_limit=8)).run_py(dedent("""\
             import errno, os
             read_fd, write_fd = os.pipe()
             children = []
@@ -118,11 +121,11 @@ class DockerTests(unittest.TestCase):
                     os.waitpid(pid, 0)
             print('PID limit enforced')
             """))
-        self.assertEqual(result['exit_code'], 0, result)
-        self.assertEqual(result['output'], 'PID limit enforced\n')
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.output, 'PID limit enforced\n')
 
     def test_file_descriptor_limit(self) -> None:
-        result = self.runner.run(dedent("""\
+        result = self.runner.run_py(dedent("""\
             import errno, os, resource
             assert resource.getrlimit(resource.RLIMIT_NOFILE) == (256, 256)
             assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
@@ -142,11 +145,11 @@ class DockerTests(unittest.TestCase):
                     os.close(fd)
             print('file descriptor limit enforced')
             """))
-        self.assertEqual(result['exit_code'], 0, result)
-        self.assertEqual(result['output'], 'file descriptor limit enforced\n')
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.output, 'file descriptor limit enforced\n')
 
     def test_tmpfs_noexec(self) -> None:
-        result = self.runner.run(dedent("""\
+        result = self.runner.run_py(dedent("""\
             import errno, subprocess
             from pathlib import Path
             script = Path('/tmp/executable')
@@ -162,11 +165,11 @@ class DockerTests(unittest.TestCase):
                 raise AssertionError('/tmp allows executable files')
             print('temporary execution blocked')
             """))
-        self.assertEqual(result['exit_code'], 0, result)
-        self.assertEqual(result['output'], 'temporary execution blocked\n')
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.output, 'temporary execution blocked\n')
 
     def test_tmpfs_size_limit(self) -> None:
-        result = self.runner.run(dedent("""\
+        result = self.runner.run_py(dedent("""\
             import errno
             chunk = b'x' * (1024 * 1024)
             with open('/tmp/fill', 'wb', buffering=0) as target:
@@ -182,8 +185,8 @@ class DockerTests(unittest.TestCase):
                     raise AssertionError('Temporary storage limit was not enforced')
             print('temporary storage limit enforced')
             """))
-        self.assertEqual(result['exit_code'], 0, result)
-        self.assertEqual(result['output'], 'temporary storage limit enforced\n')
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.output, 'temporary storage limit enforced\n')
 
     def test_conversation_with_real_tools_and_persistent_files(self) -> None:
         (self.workdir / 'AGENTS.md').write_text('Keep generated files in /work.\n', encoding='utf-8')
@@ -206,40 +209,40 @@ class DockerTests(unittest.TestCase):
         self.assertEqual((self.workdir / 'value.txt').read_text(encoding='utf-8'), '42')
 
     def test_python_errors(self) -> None:
-        result = self.runner.run('print("before error"); raise ValueError("test failure")')
-        self.assertEqual(result['exit_code'], 1)
-        self.assertIn('before error', result['output'])
-        self.assertIn('ValueError: test failure', result['output'])
-        self.assertFalse(result['timed_out'])
+        result = self.runner.run_py('print("before error"); raise ValueError("test failure")')
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn('before error', result.output)
+        self.assertIn('ValueError: test failure', result.output)
+        self.assertFalse(result.timed_out)
 
     def test_output_limit(self) -> None:
-        result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=1024)).run('while True: print("x" * 4096)')
-        self.assertTrue(result['output_limit_exceeded'])
-        self.assertEqual(len(result['output'].encode('utf-8')), 1024)
-        self.assertFalse(result['timed_out'])
+        result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=1024)).run_py('while True: print("x" * 4096)')
+        self.assertTrue(result.output_limit_exceeded)
+        self.assertEqual(len(result.output.encode('utf-8')), 1024)
+        self.assertFalse(result.timed_out)
 
     @unittest.skipIf(os.environ.get('GITHUB_ACTIONS') == 'true', 'Docker OOM reporting is unreliable on GitHub Actions')
     # The CI-only skip leaves this body uncovered; its assertions still run locally.
     def test_memory_limit(self) -> None:  # pragma: no cover
-        result = SandboxRunner(SandboxConfig(workdir=self.workdir, memory_limit=32 * 1024 * 1024)).run('data = bytearray(128 * 1024 * 1024)')
-        self.assertTrue(result['oom_killed'], result)
-        self.assertNotEqual(result['exit_code'], 0)
-        self.assertFalse(result['timed_out'])
-        self.assertFalse(result['output_limit_exceeded'])
+        result = SandboxRunner(SandboxConfig(workdir=self.workdir, memory_limit=32 * 1024 * 1024)).run_py('data = bytearray(128 * 1024 * 1024)')
+        self.assertTrue(result.oom_killed, result)
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertFalse(result.timed_out)
+        self.assertFalse(result.output_limit_exceeded)
 
     def test_many_short_output_lines_survive_log_rotation(self) -> None:
-        result = self.runner.run("import sys; sys.stdout.write('BEGIN\\n' + '\\n' * 50000 + 'END\\n')")
-        self.assertEqual(result['output'], 'BEGIN\n' + '\n' * 50000 + 'END\n')
-        self.assertEqual(result['exit_code'], 0)
-        self.assertFalse(result['output_limit_exceeded'])
+        result = self.runner.run_py("import sys; sys.stdout.write('BEGIN\\n' + '\\n' * 50000 + 'END\\n')")
+        self.assertEqual(result.output, 'BEGIN\n' + '\n' * 50000 + 'END\n')
+        self.assertEqual(result.exit_code, 0)
+        self.assertFalse(result.output_limit_exceeded)
 
     def test_rapid_finite_output_over_limit(self) -> None:
-        result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=2 * 1024 * 1024)).run(
+        result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=2 * 1024 * 1024)).run_py(
             "import sys; sys.stdout.write('BEGIN\\n' + 'x' * (3 * 1024 * 1024) + '\\nEND\\n')"
         )
-        self.assertEqual(result['output'], 'BEGIN\n' + 'x' * (2 * 1024 * 1024 - 6))
-        self.assertTrue(result['output_limit_exceeded'])
-        self.assertFalse(result['timed_out'])
+        self.assertEqual(result.output, 'BEGIN\n' + 'x' * (2 * 1024 * 1024 - 6))
+        self.assertTrue(result.output_limit_exceeded)
+        self.assertFalse(result.timed_out)
 
     def test_exit_race_during_output_limit(self) -> None:
         original_kill = Container.kill
@@ -247,9 +250,9 @@ class DockerTests(unittest.TestCase):
             container.wait(timeout=5)
             original_kill(container)
         with patch.object(Container, 'kill', autospec=True, side_effect=exit_before_kill) as kill:
-            result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=1024)).run(
+            result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=1024)).run_py(
                 'import time; print("x" * 4096); time.sleep(0.4)',
             )
         kill.assert_called_once()
-        self.assertFalse(result['timed_out'])
-        self.assertTrue(result['output_limit_exceeded'])
+        self.assertFalse(result.timed_out)
+        self.assertTrue(result.output_limit_exceeded)

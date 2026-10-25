@@ -10,13 +10,17 @@ from unittest.mock import patch
 from openai import OpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionMessageCustomToolCall, ChatCompletionMessageFunctionToolCall
 from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCallUnion
+from pydantic import ValidationError
 
 from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult, SandboxRunner
+from sb_py_agent.agent import ToolError
 
 
-def tool_call(code :str = 'print(42)', *, call_id :str = 'call-1', name :str = 'python') -> ChatCompletionMessageFunctionToolCall:
+def tool_call(code :str = 'print(42)', *, call_id :str = 'call-1', name :str = 'python',
+        stdin :str|None = None) -> ChatCompletionMessageFunctionToolCall:
     return ChatCompletionMessageFunctionToolCall.model_validate({
-        'id': call_id, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps({'code': code})},
+        'id': call_id, 'type': 'function',
+        'function': {'name': name, 'arguments': json.dumps({'code': code, **({'stdin': stdin} if stdin is not None else {})})},
     })
 
 
@@ -30,10 +34,10 @@ def completion(content :str|None = None, *, calls :Sequence[ChatCompletionMessag
     })
 
 
-RESULT :SandboxResult = {'output': '42\n', 'exit_code': 0, 'timed_out': False, 'output_limit_exceeded': False, 'oom_killed': False}
+RESULT = SandboxResult(output='42\n', exit_code=0, timed_out=False, output_limit_exceeded=False, oom_killed=False)
 
 
-class _AgentFixture(unittest.TestCase):
+class AgentFixture(unittest.TestCase):
 
     def setUp(self) -> None:
         # Pylint does not recognize that enterContext registers cleanup for the temporary directory.
@@ -42,10 +46,11 @@ class _AgentFixture(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.create = self.enterContext(patch.object(self.client.chat.completions, 'create'))
         self.agent = Agent(AgentConfig(sandbox=SandboxConfig(workdir=self.workdir)), client=self.client)
-        self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run', return_value=RESULT))
+        self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run_py', return_value=RESULT))
+        self.run_bash = self.enterContext(patch.object(self.agent.sandbox, 'run_bash', return_value=RESULT))
 
 
-class AgentTests(_AgentFixture):
+class AgentTests(AgentFixture):
 
     def test_multi_turn_history_and_reset(self) -> None:
         self.create.side_effect = [completion('first answer'), completion('second answer')]
@@ -88,7 +93,7 @@ class AgentTests(_AgentFixture):
         self.assertEqual([message['role'] for message in messages], ['system', 'user', 'assistant', 'tool', 'tool', 'assistant'])
         assistant = messages[2]
         self.assertEqual(assistant.get('content'), 'working')
-        self.assertEqual(messages[3], {'role': 'tool', 'tool_call_id': 'call-1', 'content': json.dumps(RESULT)})
+        self.assertEqual(messages[3], {'role': 'tool', 'tool_call_id': 'call-1', 'content': RESULT.model_dump_json()})
         self.assertEqual(messages[4]['role'], 'tool')
         self.assertEqual(chat.run('and then?'), 'follow-up')
         self.assertEqual(self.create.call_args.kwargs['messages'][2], assistant)
@@ -107,10 +112,10 @@ class AgentTests(_AgentFixture):
             with self.subTest(arguments=arguments):
                 call = tool_call()
                 call.function.arguments = arguments
-                self.assertEqual(self.agent.dispatch(call), {'error': 'Expected valid JSON with exactly one string argument: code'})
-        self.assertEqual(self.agent.dispatch(tool_call(name='shell')), {'error': 'Unknown tool'})
-        self.assertEqual(self.agent.dispatch(tool_call('\x00')), {'error': 'Code must not contain NUL characters'})
-        self.assertEqual(self.agent.dispatch(tool_call('é' * 25_001)), {'error': 'Code exceeds the size limit in UTF-8 bytes'})
+                self.assertEqual(self.agent.dispatch(call), ToolError(error='Expected valid JSON with exactly one string argument: code'))
+        self.assertEqual(self.agent.dispatch(tool_call(name='shell')), ToolError(error='Unknown tool'))
+        self.assertEqual(self.agent.dispatch(tool_call('\x00')), ToolError(error='Code must not contain NUL characters'))
+        self.assertEqual(self.agent.dispatch(tool_call('é' * 25_001)), ToolError(error='Code exceeds the size limit in UTF-8 bytes'))
         self.run_tool.assert_not_called()
 
     def test_tool_error_can_be_corrected(self) -> None:
@@ -139,10 +144,11 @@ class AgentTests(_AgentFixture):
     def test_tool_budget_is_checked_before_batch_execution(self) -> None:
         agent = Agent(AgentConfig(max_tool_calls=1), client=self.client, sandbox=self.agent.sandbox)
         chat = agent.new_chat()
-        self.create.return_value = completion(calls=[tool_call(), tool_call(call_id='call-2')])
+        self.create.return_value = completion(calls=[tool_call(), tool_call('true', name='bash', call_id='call-2')])
         with self.assertRaisesRegex(AgentError, 'Tool-call budget'):
             chat.run('too many')
         self.run_tool.assert_not_called()
+        self.run_bash.assert_not_called()
         self.assertEqual(len(chat.messages), 1)
 
     def test_tool_budget_is_cumulative_and_resets_per_turn(self) -> None:
@@ -219,10 +225,18 @@ class AgentTests(_AgentFixture):
     def test_sandbox_injection(self) -> None:
         sandbox = SandboxRunner(SandboxConfig(code_limit=4))
         agent = Agent(AgentConfig(), client=self.client, sandbox=sandbox)
-        self.assertEqual(agent.dispatch(tool_call('12345')), {'error': 'Code exceeds the size limit in UTF-8 bytes'})
+        self.assertEqual(agent.dispatch(tool_call('12345')), ToolError(error='Code exceeds the size limit in UTF-8 bytes'))
+
+    def test_injected_sandbox_result_is_validated(self) -> None:
+        self.run_tool.return_value = RESULT.model_dump()
+        self.assertEqual(self.agent.dispatch(tool_call()), RESULT)
+        for result in ({**RESULT.model_dump(), 'extra': 'unexpected'}, {**RESULT.model_dump(), 'timed_out': 'false'}, {'output': '42\n'}):
+            with self.subTest(result=result), self.assertRaises(ValidationError):
+                self.run_tool.return_value = result
+                self.agent.dispatch(tool_call())
 
 
-class WorkspaceInstructionTests(_AgentFixture):
+class WorkspaceInstructionTests(AgentFixture):
 
     def test_instruction_snapshot_and_reset(self) -> None:
         path = self.workdir / 'AGENTS.md'

@@ -9,7 +9,7 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from sb_py_agent import AgentConfig
+from sb_py_agent import AgentConfig, SandboxResult
 from sb_py_agent.cli import main
 
 
@@ -22,9 +22,9 @@ class CLITests(unittest.TestCase):
         self.load = self.enterContext(patch('sb_py_agent.cli.AgentConfig.from_file', return_value=AgentConfig()))
         self.agent_factory = self.enterContext(patch('sb_py_agent.cli.Agent'))
         self.agent = self.agent_factory.return_value.__enter__.return_value
-        self.agent.sandbox.run.return_value = {
-            'output': '', 'exit_code': 0, 'timed_out': False, 'output_limit_exceeded': False, 'oom_killed': False,
-        }
+        self.agent.sandbox.run_bash.return_value = SandboxResult(
+            output='', exit_code=0, timed_out=False, output_limit_exceeded=False, oom_killed=False,
+        )
         self.chat = self.agent.new_chat.return_value
 
     def test_single_turn(self) -> None:
@@ -34,7 +34,7 @@ class CLITests(unittest.TestCase):
         self.load.assert_called_once_with('custom.json5')
         self.agent_factory.assert_called_once_with(self.load.return_value)
         self.chat.run.assert_called_once_with('question')
-        self.agent.sandbox.run.assert_not_called()
+        self.agent.sandbox.run_bash.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n')
         self.assertEqual(self.stderr.getvalue(), '')
         self.agent_factory.return_value.__exit__.assert_called_once()
@@ -57,8 +57,8 @@ class CLITests(unittest.TestCase):
             main()
         self.load.assert_called_once_with('config.json5')
         self.assertEqual([call.args for call in self.chat.run.call_args_list], [('first',), ('second',)])
-        self.agent.sandbox.run.assert_called_once_with('pass')
-        self.assertEqual(self.agent.mock_calls[0], call.sandbox.run('pass'))
+        self.agent.sandbox.run_bash.assert_called_once_with("python -c 'pass'")
+        self.assertEqual(self.agent.mock_calls[0], call.sandbox.run_bash("python -c 'pass'"))
         self.agent.new_chat.assert_called_once()
         self.assertEqual(self.output.getvalue(), 'one\ntwo\n\n')
         self.assertEqual(self.stderr.getvalue(), 'Checking sandbox...\nSandbox ready.\n')
@@ -90,11 +90,11 @@ class CLITests(unittest.TestCase):
                 self.agent_factory.reset_mock()
                 self.stderr.seek(0)
                 self.stderr.truncate()
-                self.agent.sandbox.run.side_effect = error
+                self.agent.sandbox.run_bash.side_effect = error
                 with self.assertRaises(SystemExit) as caught:
                     main()
                 self.assertEqual(caught.exception.code, 1)
-                self.agent.sandbox.run.assert_called_once_with('pass')
+                self.agent.sandbox.run_bash.assert_called_once_with("python -c 'pass'")
                 read.assert_not_called()
                 self.agent.new_chat.assert_not_called()
                 self.chat.run.assert_not_called()
@@ -103,11 +103,11 @@ class CLITests(unittest.TestCase):
                 self.agent_factory.return_value.__exit__.assert_called_once()
 
     def test_interactive_sandbox_execution_failure(self) -> None:
-        success = self.agent.sandbox.run.return_value
+        success = self.agent.sandbox.run_bash.return_value
         for failure in ({'exit_code': 1}, {'timed_out': True}, {'output_limit_exceeded': True}, {'oom_killed': True}):
             with self.subTest(failure=failure), patch('sys.argv', ['sb-py-agent']), patch('builtins.input') as read:
                 self.agent_factory.reset_mock()
-                self.agent.sandbox.run.return_value = success | failure
+                self.agent.sandbox.run_bash.return_value = success.model_copy(update=failure)
                 with self.assertRaises(SystemExit) as caught:
                     main()
                 self.assertEqual(caught.exception.code, 1)
@@ -118,7 +118,7 @@ class CLITests(unittest.TestCase):
                 self.agent_factory.return_value.__exit__.assert_called_once()
 
     def test_sandbox_check_interrupt(self) -> None:
-        self.agent.sandbox.run.side_effect = KeyboardInterrupt
+        self.agent.sandbox.run_bash.side_effect = KeyboardInterrupt
         with patch('sys.argv', ['sb-py-agent']), patch('builtins.input') as read:
             main()
         read.assert_not_called()

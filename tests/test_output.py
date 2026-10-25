@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import httpx2
 from openai import OpenAI
+from termcolor import can_colorize
 
 from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult
 from .test_agent import RESULT, completion, tool_call
@@ -63,26 +64,42 @@ class OutputTests(unittest.TestCase):
         self.agent = Agent(AgentConfig(
             print_thinking=True, print_tool_calls=True, sandbox=SandboxConfig(workdir=self.workdir),
         ), client=self.client)
-        self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run', return_value=RESULT))
+        self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run_py', return_value=RESULT))
 
-    def test_tool_descriptions_are_configurable_and_independent(self) -> None:
+    def test_both_tool_schemas_are_sent(self) -> None:
         for thinking in (False, True):
             with self.subTest(print_thinking=thinking):
-                first = Agent(AgentConfig(
-                    print_thinking=thinking, python_tool_description='Run Python for données.\nUse print() for results.',
-                ), client=self.client, sandbox=self.agent.sandbox)
-                second = Agent(AgentConfig(
-                    print_thinking=thinking, python_tool_description='Another Python tool description.',
-                ), client=self.client, sandbox=self.agent.sandbox)
-                default = Agent(AgentConfig(print_thinking=thinking), client=self.client, sandbox=self.agent.sandbox)
-                for agent in (first, second, default, first):
-                    self.responses.append(stream_response({'content': 'answer'}) if thinking else
-                        httpx2.Response(200, json=completion('answer').model_dump()))
-                    self.assertEqual(agent.ask('question'), 'answer')
-                    tool = json.loads(self.requests[-1].content)['tools'][0]
-                    self.assertEqual(tool['function']['description'], agent.config.python_tool_description)
-                    self.assertEqual(tool['function']['name'], 'python')
+                agent = Agent(AgentConfig(print_thinking=thinking), client=self.client, sandbox=self.agent.sandbox)
+                self.responses.append(stream_response({'content': 'answer'}) if thinking else
+                    httpx2.Response(200, json=completion('answer').model_dump()))
+                self.assertEqual(agent.ask('question'), 'answer')
+                tools = json.loads(self.requests[-1].content)['tools']
+                self.assertEqual([tool['function']['name'] for tool in tools], ['python', 'bash'])
+                for tool in tools:
                     self.assertEqual(tool['function']['parameters']['properties']['code']['type'], 'string')
+                    self.assertFalse(tool['function']['parameters']['additionalProperties'])
+                self.assertEqual(tools[0]['function']['parameters']['required'], ['code'])
+                self.assertNotIn('stdin', tools[0]['function']['parameters']['properties'])
+                self.assertEqual(tools[1]['function']['parameters']['required'], ['code'])
+                self.assertEqual(tools[1]['function']['parameters']['properties']['stdin']['default'], '')
+                self.assertIn('set -euo pipefail', tools[1]['function']['description'])
+
+    def test_bash_code_and_stdin_are_printed(self) -> None:
+        for stdin in (None, '', 'literal $text\n'):
+            with self.subTest(stdin=stdin):
+                self.stderr.seek(0)
+                self.stderr.truncate()
+                self.responses.extend([
+                    stream_response({'tool_calls': [{'index': 0, **tool_call('cat >x.txt', name='bash', stdin=stdin).model_dump()}]},
+                        finish_reason='tool_calls'), stream_response({'content': 'done'}),
+                ])
+                with patch.object(self.agent.sandbox, 'run_bash', return_value=RESULT) as run_bash:
+                    self.assertEqual(self.agent.ask('write a file'), 'done')
+                run_bash.assert_called_once_with('cat >x.txt', stdin or '')
+                self.assertIn('### Tool call: bash (call-1)\ncat >x.txt\n', self.stderr.getvalue())
+                self.assertEqual('### Stdin\n' in self.stderr.getvalue(), bool(stdin))
+                if stdin:
+                    self.assertIn(stdin, self.stderr.getvalue())
 
     def test_workspace_instructions_are_sent_before_the_task(self) -> None:
         (self.workdir / 'AGENTS.md').write_text('Keep workspace changes small.\n', encoding='utf-8')
@@ -125,7 +142,9 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(output.count('### Tool result:'), 2)
         self.assertIn('I will calculate.\n### Tool call: python (call-1)\nprint(42)', output)
         self.assertIn('Now summarize.\n', output)
-        self.assertIn(json.dumps(RESULT), output)
+        self.assertIn('### Tool result: call-1\n42\n### Tool call: python (call-2)', output)
+        for field in ('exit_code', 'timed_out', 'output_limit_exceeded', 'oom_killed'):
+            self.assertNotIn(field, output)
         self.assertNotIn('The answer is 42.', output)
         self.assertEqual(self.stdout.getvalue(), '')
         self.assertEqual(self.run_tool.call_count, 2)
@@ -133,6 +152,7 @@ class OutputTests(unittest.TestCase):
         self.assertTrue(sent['stream'])
         self.assertEqual(sent['messages'][2]['tool_calls'][0]['function']['arguments'], arguments)
         self.assertEqual([message['role'] for message in sent['messages']], ['system', 'user', 'assistant', 'tool', 'tool'])
+        self.assertEqual(json.loads(sent['messages'][3]['content']), RESULT.model_dump())
         self.assertTrue(first_response.is_closed)
         self.assertTrue(final_response.is_closed)
 
@@ -169,6 +189,39 @@ class OutputTests(unittest.TestCase):
         self.assertNotIn('### Reasoning', output)
         self.assertFalse(json.loads(self.requests[0].content).get('stream', False))
         self.run_tool.assert_not_called()
+
+    def test_tool_output_error_fields_are_red(self) -> None:
+        result = SandboxResult(
+            output='données\nsecond line\t"quoted"', exit_code=137,
+            timed_out=True, output_limit_exceeded=True, oom_killed=True,
+        )
+        self.run_tool.return_value = result
+        self.responses.extend([
+            httpx2.Response(200, json=completion(calls=[tool_call()]).model_dump()),
+            httpx2.Response(200, json=completion('done').model_dump()),
+        ])
+        agent = Agent(AgentConfig(print_tool_calls=True), client=self.client, sandbox=self.agent.sandbox)
+        # termcolor caches environment detection; restore it after testing forced colors.
+        self.addCleanup(can_colorize.cache_clear)
+        can_colorize.cache_clear()
+        with patch.dict('os.environ', {'FORCE_COLOR': '1'}, clear=True):
+            self.assertEqual(agent.ask('question'), 'done')
+        output = self.stderr.getvalue()
+        self.assertIn('données\nsecond line\t"quoted"\x1b[0m\n\x1b[31mexit_code: 137\x1b[0m\n', output)
+        for field in ('timed_out', 'output_limit_exceeded', 'oom_killed'):
+            self.assertIn(f"\x1b[31m{field}: True\x1b[0m\n", output)
+        self.assertEqual(json.loads(json.loads(self.requests[1].content)['messages'][3]['content']), result.model_dump())
+        self.assertEqual(self.stdout.getvalue(), '')
+
+    def test_empty_tool_output_omits_success_fields(self) -> None:
+        self.run_tool.return_value = RESULT.model_copy(update={'output': ''})
+        self.responses.extend([
+            httpx2.Response(200, json=completion(calls=[tool_call()]).model_dump()),
+            httpx2.Response(200, json=completion('done').model_dump()),
+        ])
+        agent = Agent(AgentConfig(print_tool_calls=True), client=self.client, sandbox=self.agent.sandbox)
+        self.assertEqual(agent.ask('question'), 'done')
+        self.assertEqual(self.stderr.getvalue(), '### Tool call: python (call-1)\nprint(42)\n### Tool result: call-1\n')
 
     def test_default_output_is_quiet(self) -> None:
         self.responses.extend([

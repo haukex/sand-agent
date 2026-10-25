@@ -1,12 +1,11 @@
-"""A synchronous, stateful Chat Completions agent with a sandboxed Python tool."""
+"""A synchronous, stateful Chat Completions agent with sandboxed Python and Bash tools."""
 
 from copy import deepcopy
-import json
 import os
 import stat
 import sys
 from types import TracebackType
-from typing import Self, TypedDict
+from typing import Self
 
 from openai import ContentFilterFinishReasonError, LengthFinishReasonError, OpenAI
 from openai.types.chat import (
@@ -19,6 +18,7 @@ from termcolor import cprint
 from .config import AgentConfig
 from .sandbox_runner import SandboxResult, SandboxRunner
 
+# spell: ignore NONBLOCK RDONLY cprint fstat
 
 class PythonArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
@@ -26,7 +26,36 @@ class PythonArguments(BaseModel):
     code :str
 
 
-class ToolError(TypedDict):
+class BashArguments(PythonArguments):
+    stdin :str = ''
+
+
+PYTHON_TOOL :ChatCompletionToolParam = {
+    'type': 'function',
+    'function': {
+        'name': 'python',
+        'description': 'Run Python in /work. Files there persist; variables and imports reset each call. '
+            'Use print() for output. No external network.',
+        'parameters': PythonArguments.model_json_schema(),
+    },
+}
+
+BASH_TOOL :ChatCompletionToolParam = {
+    'type': 'function',
+    'function': {
+        'name': 'bash',
+        'description': 'Run Bash code in /work. Files persist; shell state resets each call. '
+            'Optional stdin is literal text followed by EOF. Use set -euo pipefail for substantial scripts. No external network.',
+        'parameters': BashArguments.model_json_schema(),
+    },
+}
+
+
+class ToolError(BaseModel):
+    """A rejected tool call; no sandbox process was started."""
+
+    model_config = ConfigDict(extra='forbid', strict=True)
+
     error :str
 
 
@@ -66,17 +95,21 @@ class Agent:
 
     def dispatch(self, call :ChatCompletionMessageFunctionToolCall) -> SandboxResult|ToolError:
         """Validate model-supplied arguments before crossing the sandbox boundary."""
-        if call.function.name != 'python':
-            return {'error': 'Unknown tool'}
+        if call.function.name not in {'python', 'bash'}:
+            return ToolError(error='Unknown tool')
         try:
-            args = PythonArguments.model_validate_json(call.function.arguments)
+            args = (BashArguments if call.function.name == 'bash' else PythonArguments).model_validate_json(call.function.arguments)
         except ValidationError:
-            return {'error': 'Expected valid JSON with exactly one string argument: code'}
+            return ToolError(error='Expected valid JSON with string code and optional string stdin; no extra arguments'
+                if call.function.name == 'bash' else 'Expected valid JSON with exactly one string argument: code')
         try:
             self.sandbox.validate_code(args.code)
+            if isinstance(args, BashArguments):
+                self.sandbox.validate_stdin(args.stdin)
         except ValueError as ex:
-            return {'error': str(ex)}
-        return self.sandbox.run(args.code)
+            return ToolError(error=str(ex))
+        return SandboxResult.model_validate(self.sandbox.run_bash(args.code, args.stdin) if isinstance(args, BashArguments)
+            else self.sandbox.run_py(args.code))
 
     def close(self) -> None:
         if not self._closed:
@@ -133,22 +166,14 @@ class ChatSession:
             })
 
     def _complete(self, messages :list[ChatCompletionMessageParam]) -> ChatCompletion:
-        python_tool :ChatCompletionToolParam = {
-            'type': 'function',
-            'function': {
-                'name': 'python',
-                'description': self.client.config.python_tool_description,
-                'parameters': PythonArguments.model_json_schema(),
-            },
-        }
         if not self.client.config.print_thinking:
             return self.client.client.chat.completions.create(
-                model=self.client.config.llm.model, messages=messages, tools=[python_tool],
+                model=self.client.config.llm.model, messages=messages, tools=[PYTHON_TOOL, BASH_TOOL],
             )
         reasoning_seen = False
         try:
             with self.client.client.chat.completions.stream(
-                model=self.client.config.llm.model, messages=messages, tools=[python_tool],
+                model=self.client.config.llm.model, messages=messages, tools=[PYTHON_TOOL, BASH_TOOL],
             ) as stream:
                 for event in stream:
                     if event.type == 'chunk':
@@ -221,16 +246,25 @@ class ChatSession:
                 if self.client.config.print_tool_calls:
                     cprint(f"### Tool call: {call.function.name} ({call.id})", 'yellow', attrs=['bold'], file=sys.stderr, flush=True)
                     try:
-                        code = PythonArguments.model_validate_json(call.function.arguments).code
+                        args = (BashArguments if call.function.name == 'bash' else PythonArguments).model_validate_json(call.function.arguments)
                     except ValidationError:
-                        code = call.function.arguments
-                    cprint(code, 'cyan', file=sys.stderr, flush=True)
-                result = json.dumps(self.client.dispatch(call), ensure_ascii=False)
+                        args = None
+                    cprint(args.code if args is not None else call.function.arguments, 'cyan', file=sys.stderr, flush=True)
+                    if isinstance(args, BashArguments) and args.stdin:
+                        cprint(f"### Stdin\n{args.stdin}", 'cyan', file=sys.stderr, flush=True)
+                result = self.client.dispatch(call)
                 if self.client.config.print_tool_calls:
-                    cprint(f"### Tool result: {call.id}\n{result}", 'magenta', file=sys.stderr, flush=True)
+                    cprint(f"### Tool result: {call.id}", 'magenta', file=sys.stderr, flush=True)
+                    if isinstance(result, ToolError):
+                        cprint(result.model_dump_json(), 'magenta', file=sys.stderr, flush=True)
+                    elif result.output:
+                        cprint(result.output, 'magenta', end='' if result.output.endswith('\n') else '\n', file=sys.stderr, flush=True)
+                    for field, value in result.model_dump(exclude={'output', 'error'}).items():
+                        if value:
+                            cprint(f"{field}: {value}", 'red', file=sys.stderr, flush=True)
                 messages.append({
                     'role': 'tool', 'tool_call_id': call.id,
-                    'content': result,
+                    'content': result.model_dump_json(),
                 })
 
         raise AgentError('Agent did not finish within the step limit')

@@ -4,8 +4,8 @@ Sandboxed Python AI Agent
 This repository is largely AI-generated.
 
 A synchronous tool-calling agent for an OpenAI-compatible Chat Completions server.
-Python code runs in a new restricted Docker container for every tool call. Files in
-the configured workspace persist; Python variables do not.
+Python and Bash code run in a new restricted Docker container for every tool call.
+Files in the configured workspace persist; interpreter and shell state do not.
 
 Requires Python 3.14+, Linux or WSL, a reachable Docker daemon, and an LLM server
 with function calling support. Run the harness as a non-root user with Docker
@@ -23,20 +23,20 @@ python -m sb_py_agent --config config.json5 'List the files in /work.'
 ```
 
 Edit `config.json5` to set the server URL, model, API key, workspace, image, and
-runtime. The runner only uses images already installed in Docker. Set
+runtime. The image must contain Python and Bash; the runner only uses images already installed in Docker. Set
 `llm.api_key_env` to an environment variable name to read a key from that variable
 instead of `llm.api_key`. A missing variable fails at agent construction. Local
 `config.json5` and `work/` are ignored by Git.
 
 The same command is installed as `sb-py-agent`. Omit the prompt to start an
 interactive conversation; Ctrl-D or Ctrl-C exits. Before the first prompt, a simple
-sandbox execution checks Docker and the configured image. A failed check reports
+sandbox execution checks Docker, Python, and Bash in the configured image. A failed check reports
 the error and exits.
 
 Terminal output uses `termcolor` to distinguish prompts, answers, reasoning, and
 tool diagnostics. Set `NO_COLOR=1` to disable colors or `FORCE_COLOR=1` to force them.
 
-Add `-v` / `--verbose` to stream reasoning and display tool names, Python code,
+Add `-v` / `--verbose` to stream reasoning and display tool names, code, Bash stdin,
 and tool results as the agent works:
 
 ```sh
@@ -45,11 +45,11 @@ sb-py-agent --verbose --config config.json5 'List the files in /work.'
 
 Diagnostics go to stderr; the final answer goes to stdout. Reasoning is shown
 only when the server supplies `reasoning_content` in streaming responses, as in
-the LM Studio example; models/backends that omit it still work. Python calls are
+the LM Studio example; models/backends that omit it still work. Tool calls are
 displayed in full before execution, after their streamed arguments are assembled.
 To enable either output independently or persist the preference, set the top-level
 `print_thinking` and/or `print_tool_calls` options in `config.json5` (both default
-to `false`). `--verbose` enables both. The library's `run()` still returns the
+to `false`). `--verbose` enables both. `ChatSession.run()` returns the
 final answer without printing it, so callers can display it once themselves.
 
 ```python
@@ -70,6 +70,17 @@ on a chat must not overlap. Configuration can also be constructed directly with
 `AgentConfig`, `LLMConfig`, and `SandboxConfig`. An injected `OpenAI` client remains
 owned by its caller; a client constructed by `Agent` is closed by its context
 manager or `close()`.
+
+The tools are `python(code)` and `bash(code, stdin='')`.
+Bash runs the supplied code with `bash -c` in `/work`; the agent can run saved
+scripts with `bash scriptname.sh`, list files with `ls`, or read them with `cat`.
+For literal file contents, it can call Bash with `code: 'cat >x.txt'` and those
+contents in `stdin`. Input is UTF-8, without an added newline, followed by EOF;
+omitted or empty input provides immediate EOF. `sandbox.stdin_limit` bounds its
+UTF-8 size separately from `code_limit` and defaults to 65536 bytes.
+The Bash description recommends `set -euo pipefail` for substantial scripts;
+these options are enabled by the script itself. Both tools share resource limits,
+the workspace, and tool-call budgets. The runner also exposes `run_bash(code, stdin='')`.
 
 If the configured workspace contains a non-empty UTF-8 `AGENTS.md`, each new chat
 loads it as a separate user message before the task, using the instruction wrapper
@@ -94,10 +105,13 @@ The example lists every configuration option with its default value.
 `max_steps` limits model requests per user turn, including the final response.
 `max_tool_calls` independently limits tool calls, including invalid calls. A batch
 that would exceed the budget is rejected before any of its tools execute. Code
-and output limits count UTF-8 bytes. Invalid tool arguments are returned to the
-model as tool errors; execution results include output, exit status, timeout,
-output overflow, and OOM flags. Docker/transport failures, incomplete model
-responses, and exhausted budgets raise exceptions. Failed turns leave conversation
+and output limits count UTF-8 bytes. `SandboxRunner.run_py()` and `run_bash()` return a Pydantic
+`SandboxResult` with attribute access (`result.output`, `result.exit_code`) and
+timeout, output overflow, and OOM flags. `output` combines the container's stdout
+and stderr under the same output limit. `Agent.dispatch()` returns a separate
+`ToolError` with an `error` message for calls rejected before execution; uncaught
+Python exceptions appear in `output` with a nonzero `exit_code`. Docker/transport
+failures, incomplete model responses, and exhausted budgets raise exceptions. Failed turns leave conversation
 history unchanged, but completed workspace writes persist. Output is captured through
 a direct attachment established before execution, independently of Docker log rotation.
 A background reader drains it during Docker status requests and closes it on output overflow.

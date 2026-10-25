@@ -10,9 +10,10 @@ from termcolor import colored, cprint
 from .agent import Agent
 from .config import AgentConfig
 
+# spell: ignore cprint
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description='Chat with an LLM that can execute sandboxed Python.')
+    parser = argparse.ArgumentParser(description='Chat with an LLM that can execute sandboxed Python and Bash.')
     parser.add_argument('--config', default='config.json5', help='JSON5 configuration file (default: config.json5)')
     parser.add_argument('-v', '--verbose', action='store_true', help='Stream reasoning and print tool calls/results to stderr')
     parser.add_argument('prompt', nargs='?', help='Run a single turn; omit for an interactive conversation')
@@ -27,8 +28,8 @@ def main() -> None:
         try:
             cprint('Checking sandbox...', 'yellow', file=sys.stderr, flush=True)
             try:
-                result = agent.sandbox.run('pass')
-                if result['exit_code'] or result['timed_out'] or result['output_limit_exceeded'] or result['oom_killed']:
+                result = agent.sandbox.run_bash("python -c 'pass'")
+                if result.exit_code or result.timed_out or result.output_limit_exceeded or result.oom_killed:
                     raise RuntimeError(f"Test execution failed: {result}")
             except Exception as ex:
                 cprint(f"Sandbox check failed: {ex}", 'red', file=sys.stderr, flush=True)
