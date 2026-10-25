@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 import os
+import stat
 import sys
 from types import TracebackType
 from typing import Self, TypedDict
@@ -13,6 +14,7 @@ from openai.types.chat import (
     ChatCompletionMessageParam, ChatCompletionToolParam,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
+from termcolor import cprint
 
 from .config import AgentConfig
 from .sandbox_runner import SandboxResult, SandboxRunner
@@ -22,20 +24,6 @@ class PythonArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
 
     code :str
-
-
-PYTHON_TOOL :ChatCompletionToolParam = {
-    'type': 'function',
-    'function': {
-        'name': 'python',
-        'description': (
-            'Execute Python in an isolated environment. The current directory is /work. '
-            'Files in /work persist between calls; Python variables do not. No external network. '
-            'Use print() to return results. You can list, read, and write workspace files.'
-        ),
-        'parameters': PythonArguments.model_json_schema(),
-    },
-}
 
 
 class ToolError(TypedDict):
@@ -115,7 +103,20 @@ class ChatSession:
     def __init__(self, *, client :Agent, system_prompt :str):
         self.client = client
         self.system_prompt = system_prompt
-        self._messages :list[ChatCompletionMessageParam] = [{'role': 'system', 'content': system_prompt}]
+        self._workspace_instructions = ''
+        try:
+            # Do not follow workspace symlinks into host files or block on special files such as FIFOs.
+            fd = os.open(client.sandbox.config.workdir.expanduser() / 'AGENTS.md', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                raise ValueError('Workspace AGENTS.md must be a regular file')
+            with os.fdopen(fd, 'r', encoding='utf-8') as fh:
+                self._workspace_instructions = fh.read()
+        self._messages :list[ChatCompletionMessageParam] = []
+        self.reset()
 
     @property
     def messages(self) -> list[ChatCompletionMessageParam]:
@@ -123,18 +124,31 @@ class ChatSession:
         return deepcopy(self._messages)
 
     def reset(self) -> None:
-        """Clear conversation history, retaining the system prompt and workspace files."""
+        """Clear conversation history, retaining the system prompt and workspace instructions."""
         self._messages = [{'role': 'system', 'content': self.system_prompt}]
+        if self._workspace_instructions.strip():
+            self._messages.append({
+                'role': 'user',
+                'content': f"# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\n{self._workspace_instructions}\n</INSTRUCTIONS>",
+            })
 
     def _complete(self, messages :list[ChatCompletionMessageParam]) -> ChatCompletion:
+        python_tool :ChatCompletionToolParam = {
+            'type': 'function',
+            'function': {
+                'name': 'python',
+                'description': self.client.config.python_tool_description,
+                'parameters': PythonArguments.model_json_schema(),
+            },
+        }
         if not self.client.config.print_thinking:
             return self.client.client.chat.completions.create(
-                model=self.client.config.llm.model, messages=messages, tools=[PYTHON_TOOL],
+                model=self.client.config.llm.model, messages=messages, tools=[python_tool],
             )
         reasoning_seen = False
         try:
             with self.client.client.chat.completions.stream(
-                model=self.client.config.llm.model, messages=messages, tools=[PYTHON_TOOL],
+                model=self.client.config.llm.model, messages=messages, tools=[python_tool],
             ) as stream:
                 for event in stream:
                     if event.type == 'chunk':
@@ -143,9 +157,9 @@ class ChatSession:
                             reasoning = getattr(choice.delta, 'reasoning_content', None)
                             if isinstance(reasoning, str) and reasoning:
                                 if not reasoning_seen:
-                                    print('### Reasoning', file=sys.stderr, flush=True)
+                                    cprint('### Reasoning', 'dark_grey', attrs=['bold'], file=sys.stderr, flush=True)
                                     reasoning_seen = True
-                                print(reasoning, end='', file=sys.stderr, flush=True)
+                                cprint(reasoning, 'dark_grey', end='', file=sys.stderr, flush=True)
                 return stream.get_final_completion()
         except LengthFinishReasonError as ex:
             raise AgentError('Incomplete completion: length') from ex
@@ -205,15 +219,15 @@ class ChatSession:
             for call in calls:
                 calls_used += 1
                 if self.client.config.print_tool_calls:
-                    print(f"### Tool call: {call.function.name} ({call.id})", file=sys.stderr, flush=True)
+                    cprint(f"### Tool call: {call.function.name} ({call.id})", 'yellow', attrs=['bold'], file=sys.stderr, flush=True)
                     try:
                         code = PythonArguments.model_validate_json(call.function.arguments).code
                     except ValidationError:
                         code = call.function.arguments
-                    print(code, file=sys.stderr, flush=True)
+                    cprint(code, 'cyan', file=sys.stderr, flush=True)
                 result = json.dumps(self.client.dispatch(call), ensure_ascii=False)
                 if self.client.config.print_tool_calls:
-                    print(f"### Tool result: {call.id}\n{result}", file=sys.stderr, flush=True)
+                    cprint(f"### Tool result: {call.id}\n{result}", 'magenta', file=sys.stderr, flush=True)
                 messages.append({
                     'role': 'tool', 'tool_call_id': call.id,
                     'content': result,

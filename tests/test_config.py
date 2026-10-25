@@ -25,16 +25,18 @@ class ConfigTests(unittest.TestCase):
     def test_example(self) -> None:
         path = Path(__file__).resolve().parent.parent / 'config.example.json5'
         config = AgentConfig.from_file(path)
-        self.assertEqual(config.sandbox.workdir, path.parent / 'work')
-        self.assertEqual(str(config.llm.base_url), 'http://localhost:8000/v1')
+        self.assertEqual(config, AgentConfig())
 
     def test_json5_and_paths(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json5'
-            path.write_text("{ // A comment\n sandbox: {workdir: './données', runtime: 'runsc',},}", encoding='utf-8')
+            path.write_text(
+                "{ // A comment\n sandbox: {workdir: './données', runtime: 'runsc',},"
+                "python_tool_description: 'Custom Python description',}", encoding='utf-8')
             config = AgentConfig.from_file(str(path))
             self.assertEqual(config.sandbox.workdir, Path(directory) / 'données')
             self.assertEqual(config.sandbox.runtime, 'runsc')
+            self.assertEqual(config.python_tool_description, 'Custom Python description')
             path.write_text("{sandbox: {workdir: '~/my-work'}}", encoding='utf-8')
             self.assertEqual(AgentConfig.from_file(path).sandbox.workdir, Path.home() / 'my-work')
             path.write_text('{}', encoding='utf-8')
@@ -55,6 +57,7 @@ class ConfigTests(unittest.TestCase):
         invalid :list[dict[str, object]] = [
             {'extra': True}, {'max_steps': 0}, {'max_tool_calls': -1}, {'max_steps': True}, {'max_steps': '2'},
             {'print_thinking': 'yes'}, {'print_tool_calls': 1},
+            {'python_tool_description': ''}, {'python_tool_description': None}, {'python_tool_description': 123},
             {'system_prompt': ''}, {'llm': {'timeout': float('inf')}}, {'llm': {'timeout': float('nan')}},
             {'llm': {'base_url': 'file:///tmp/foo'}}, {'llm': {'base_url': 'not a URL'}}, {'llm': {'max_retries': -1}},
             {'llm': {'timeout': 0}}, {'llm': {'model': ''}}, {'llm': {'model': 4}}, {'llm': {'api_key_env': ''}},

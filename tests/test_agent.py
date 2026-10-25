@@ -1,6 +1,9 @@
 from collections.abc import Sequence
+import errno
 import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -30,14 +33,19 @@ def completion(content :str|None = None, *, calls :Sequence[ChatCompletionMessag
 RESULT :SandboxResult = {'output': '42\n', 'exit_code': 0, 'timed_out': False, 'output_limit_exceeded': False, 'oom_killed': False}
 
 
-class AgentTests(unittest.TestCase):
+class _AgentFixture(unittest.TestCase):
 
     def setUp(self) -> None:
+        # Pylint does not recognize that enterContext registers cleanup for the temporary directory.
+        self.workdir = Path(self.enterContext(TemporaryDirectory()))  # pylint: disable=consider-using-with
         self.client = OpenAI(api_key='test-key')
         self.addCleanup(self.client.close)
         self.create = self.enterContext(patch.object(self.client.chat.completions, 'create'))
-        self.agent = Agent(AgentConfig(), client=self.client)
+        self.agent = Agent(AgentConfig(sandbox=SandboxConfig(workdir=self.workdir)), client=self.client)
         self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run', return_value=RESULT))
+
+
+class AgentTests(_AgentFixture):
 
     def test_multi_turn_history_and_reset(self) -> None:
         self.create.side_effect = [completion('first answer'), completion('second answer')]
@@ -195,7 +203,7 @@ class AgentTests(unittest.TestCase):
                 self.enterContext(agent)
 
     def test_environment_key_and_borrowed_client(self) -> None:
-        config = AgentConfig.model_validate({'llm': {'api_key_env': 'SB_AGENT_TEST_KEY'}})
+        config = AgentConfig.model_validate({'llm': {'api_key_env': 'SB_AGENT_TEST_KEY'}, 'sandbox': {'workdir': str(self.workdir)}})
         with patch.dict(os.environ, {'SB_AGENT_TEST_KEY': 'env-secret'}), patch('sb_py_agent.agent.OpenAI') as constructor:
             with Agent(config):
                 self.assertEqual(constructor.call_args.kwargs['api_key'], 'env-secret')
@@ -212,3 +220,87 @@ class AgentTests(unittest.TestCase):
         sandbox = SandboxRunner(SandboxConfig(code_limit=4))
         agent = Agent(AgentConfig(), client=self.client, sandbox=sandbox)
         self.assertEqual(agent.dispatch(tool_call('12345')), {'error': 'Code exceeds the size limit in UTF-8 bytes'})
+
+
+class WorkspaceInstructionTests(_AgentFixture):
+
+    def test_instruction_snapshot_and_reset(self) -> None:
+        path = self.workdir / 'AGENTS.md'
+        path.write_text('Use single quotes.\nKeep données intact.\n', encoding='utf-8')
+        chat = self.agent.new_chat(system_prompt='Custom system instructions')
+        initial = chat.messages
+        self.assertEqual(initial, [
+            {'role': 'system', 'content': 'Custom system instructions'},
+            {'role': 'user', 'content': '# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\n'
+                'Use single quotes.\nKeep données intact.\n\n</INSTRUCTIONS>'},
+        ])
+        self.create.return_value = completion('answer')
+        self.assertEqual(chat.run('first question'), 'answer')
+        self.assertEqual(self.create.call_args.kwargs['messages'][:3], [*initial, {'role': 'user', 'content': 'first question'}])
+        path.write_text('Updated workspace instructions', encoding='utf-8')
+        self.assertEqual(chat.run('second question'), 'answer')
+        self.assertEqual(chat.messages[:2], initial)
+        self.assertEqual(len(chat.messages), 6)
+        chat.reset()
+        self.assertEqual(chat.messages, initial)
+        self.assertIn('Updated workspace instructions', str(self.agent.new_chat().messages[1].get('content')))
+        self.assertEqual(self.agent.ask('fresh question'), 'answer')
+        self.assertIn('Updated workspace instructions', self.create.call_args.kwargs['messages'][1]['content'])
+        self.run_tool.assert_not_called()
+
+    def test_missing_empty_and_non_file_instructions(self) -> None:
+        self.assertEqual(self.agent.new_chat().messages, [{'role': 'system', 'content': self.agent.config.system_prompt}])
+        path = self.workdir / 'AGENTS.md'
+        for content in ('', ' \n\t'):
+            with self.subTest(content=content):
+                path.write_text(content, encoding='utf-8')
+                self.assertEqual(len(self.agent.new_chat().messages), 1)
+        path.unlink()
+        path.mkdir()
+        with self.assertRaisesRegex(ValueError, 'regular file'):
+            self.agent.new_chat()
+        path.rmdir()
+        os.mkfifo(path)
+        with self.assertRaisesRegex(ValueError, 'regular file'):
+            self.agent.new_chat()
+
+    def test_only_workspace_root_is_discovered(self) -> None:
+        (self.workdir / 'AGENTS.md').write_text('Parent instructions', encoding='utf-8')
+        workspace = self.workdir / 'workspace'
+        workspace.mkdir()
+        (workspace / 'nested').mkdir()
+        (workspace / 'nested' / 'AGENTS.md').write_text('Nested instructions', encoding='utf-8')
+        agent = Agent(AgentConfig(sandbox=SandboxConfig(workdir=workspace)), client=self.client)
+        self.assertEqual(agent.new_chat().messages, [{'role': 'system', 'content': agent.config.system_prompt}])
+
+    def test_injected_sandbox_supplies_instruction_directory(self) -> None:
+        (self.workdir / 'AGENTS.md').write_text('Workspace instructions', encoding='utf-8')
+        agent = Agent(AgentConfig(), client=self.client, sandbox=self.agent.sandbox)
+        self.assertIn('Workspace instructions', str(agent.new_chat().messages[1].get('content')))
+
+    def test_symlink_scope(self) -> None:
+        (self.workdir / 'rules.md').write_text('Local instructions', encoding='utf-8')
+        path = self.workdir / 'AGENTS.md'
+        path.symlink_to('rules.md')
+        with self.assertRaises(OSError) as error:
+            self.agent.new_chat()
+        self.assertEqual(error.exception.errno, errno.ELOOP)
+        path.unlink()
+        with TemporaryDirectory() as private:
+            outside = Path(private) / 'private.md'
+            outside.write_text('Private host data', encoding='utf-8')
+            path.symlink_to(outside)
+            with self.assertRaises(OSError) as error:
+                self.agent.new_chat()
+            self.assertEqual(error.exception.errno, errno.ELOOP)
+        self.create.assert_not_called()
+
+    def test_instruction_read_failures_propagate(self) -> None:
+        path = self.workdir / 'AGENTS.md'
+        path.write_bytes(b'\xff')
+        with self.assertRaises(UnicodeDecodeError):
+            self.agent.new_chat()
+        with patch('sb_py_agent.agent.os.open', side_effect=PermissionError('Cannot read AGENTS.md')):
+            with self.assertRaises(PermissionError):
+                self.agent.new_chat()
+        self.create.assert_not_called()

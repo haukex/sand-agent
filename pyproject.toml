@@ -26,6 +26,8 @@ dependencies = [
     "pydantic == 2.14.1",
     "openai == 3.37.0",
     "docker == 7.2.0",
+    "termcolor == 3.3.0",
+    "prompt-toolkit == 3.0.53",
 ]
 [dependency-groups]
 dev = [

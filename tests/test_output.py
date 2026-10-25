@@ -2,6 +2,8 @@ from collections.abc import Iterator
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal, override
 import unittest
 from unittest.mock import patch
@@ -9,7 +11,7 @@ from unittest.mock import patch
 import httpx2
 from openai import OpenAI
 
-from sb_py_agent import Agent, AgentConfig, AgentError, SandboxResult
+from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult
 from .test_agent import RESULT, completion, tool_call
 
 
@@ -47,6 +49,8 @@ class OutputTests(unittest.TestCase):
     """Exercise the real SDK's SSE parsing and request serialization without a server."""
 
     def setUp(self) -> None:
+        # Pylint does not recognize that enterContext registers cleanup for the temporary directory.
+        self.workdir = Path(self.enterContext(TemporaryDirectory()))  # pylint: disable=consider-using-with
         self.stdout = self.enterContext(redirect_stdout(StringIO()))
         self.stderr = self.enterContext(redirect_stderr(StringIO()))
         self.requests :list[httpx2.Request] = []
@@ -56,8 +60,43 @@ class OutputTests(unittest.TestCase):
             return self.responses.pop(0)
         self.client = OpenAI(api_key='test-key', max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(respond)))
         self.addCleanup(self.client.close)
-        self.agent = Agent(AgentConfig(print_thinking=True, print_tool_calls=True), client=self.client)
+        self.agent = Agent(AgentConfig(
+            print_thinking=True, print_tool_calls=True, sandbox=SandboxConfig(workdir=self.workdir),
+        ), client=self.client)
         self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run', return_value=RESULT))
+
+    def test_tool_descriptions_are_configurable_and_independent(self) -> None:
+        for thinking in (False, True):
+            with self.subTest(print_thinking=thinking):
+                first = Agent(AgentConfig(
+                    print_thinking=thinking, python_tool_description='Run Python for données.\nUse print() for results.',
+                ), client=self.client, sandbox=self.agent.sandbox)
+                second = Agent(AgentConfig(
+                    print_thinking=thinking, python_tool_description='Another Python tool description.',
+                ), client=self.client, sandbox=self.agent.sandbox)
+                default = Agent(AgentConfig(print_thinking=thinking), client=self.client, sandbox=self.agent.sandbox)
+                for agent in (first, second, default, first):
+                    self.responses.append(stream_response({'content': 'answer'}) if thinking else
+                        httpx2.Response(200, json=completion('answer').model_dump()))
+                    self.assertEqual(agent.ask('question'), 'answer')
+                    tool = json.loads(self.requests[-1].content)['tools'][0]
+                    self.assertEqual(tool['function']['description'], agent.config.python_tool_description)
+                    self.assertEqual(tool['function']['name'], 'python')
+                    self.assertEqual(tool['function']['parameters']['properties']['code']['type'], 'string')
+
+    def test_workspace_instructions_are_sent_before_the_task(self) -> None:
+        (self.workdir / 'AGENTS.md').write_text('Keep workspace changes small.\n', encoding='utf-8')
+        for thinking in (False, True):
+            with self.subTest(print_thinking=thinking):
+                self.responses.append(stream_response({'content': 'answer'}) if thinking else
+                    httpx2.Response(200, json=completion('answer').model_dump()))
+                agent = Agent(AgentConfig(print_thinking=thinking), client=self.client, sandbox=self.agent.sandbox)
+                self.assertEqual(agent.ask('question'), 'answer')
+                sent = json.loads(self.requests[-1].content)['messages']
+                self.assertEqual([message['role'] for message in sent], ['system', 'user', 'user'])
+                self.assertIn('AGENTS.md instructions for /work', sent[1]['content'])
+                self.assertIn('Keep workspace changes small.\n', sent[1]['content'])
+                self.assertEqual(sent[2]['content'], 'question')
 
     def test_streamed_reasoning_and_fragmented_tool_calls(self) -> None:
         arguments = tool_call().function.arguments

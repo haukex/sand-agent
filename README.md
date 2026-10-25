@@ -17,7 +17,7 @@ rejects unsupported daemons and discarded resource limits before starting code.
 ```sh
 python -m pip install -e .
 cp config.example.json5 config.json5
-mkdir -p work
+mkdir -p ~/llm-work
 docker pull python:3.13-trixie
 python -m sb_py_agent --config config.json5 'List the files in /work.'
 ```
@@ -29,7 +29,12 @@ instead of `llm.api_key`. A missing variable fails at agent construction. Local
 `config.json5` and `work/` are ignored by Git.
 
 The same command is installed as `sb-py-agent`. Omit the prompt to start an
-interactive conversation; Ctrl-D or Ctrl-C exits.
+interactive conversation; Ctrl-D or Ctrl-C exits. Before the first prompt, a simple
+sandbox execution checks Docker and the configured image. A failed check reports
+the error and exits.
+
+Terminal output uses `termcolor` to distinguish prompts, answers, reasoning, and
+tool diagnostics. Set `NO_COLOR=1` to disable colors or `FORCE_COLOR=1` to force them.
 
 Add `-v` / `--verbose` to stream reasoning and display tool names, Python code,
 and tool results as the agent works:
@@ -66,6 +71,15 @@ on a chat must not overlap. Configuration can also be constructed directly with
 owned by its caller; a client constructed by `Agent` is closed by its context
 manager or `close()`.
 
+If the configured workspace contains a non-empty UTF-8 `AGENTS.md`, each new chat
+loads it as a separate user message before the task, using the instruction wrapper
+documented in the [OpenAI Codex prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide#using-agentsmd).
+The system prompt remains separate. The instructions apply to `/work` and remain
+in that chat across turns and `reset()`; start a new chat to pick up edits to the
+file. Only the workspace root is checked; `AGENTS.md` must be a regular file, and
+symlinks are rejected. An injected `SandboxRunner` supplies the workspace when one
+is provided.
+
 Backend metadata, including `reasoning_content` and tool-call thought signatures,
 is retained in history and sent back on subsequent requests, regardless of the
 diagnostic output settings. SDK parsing fields and streaming call indices are omitted.
@@ -75,8 +89,7 @@ Unknown options, duplicate keys, invalid types, and non-positive limits are reje
 Paths loaded from a file are relative to that file, and `~` is expanded. Relative
 paths supplied directly through `SandboxConfig` are relative to the working
 directory at execution time. API keys are masked in configuration representations.
-The example lists all server and sandbox options; `system_prompt` is an optional
-top-level override.
+The example lists every configuration option with its default value.
 
 `max_steps` limits model requests per user turn, including the final response.
 `max_tool_calls` independently limits tool calls, including invalid calls. A batch
@@ -120,19 +133,22 @@ code. Both kinds of code are treated as untrusted at the execution boundary.
 is [currently](https://github.com/diogovalada/gvisor-docker-desktop-windows)
 not natively supported in Docker Desktop with WSL.
 
-Development checks (unit tests mock the model and Docker, requiring neither service):
+Development checks require a reachable Docker daemon and the sandbox image. Run
+them as a non-root Linux or WSL user with Docker access; no AI host is required:
 
 ```sh
-python -m pip install -e . --group dev
+make installdeps
+docker pull python:3.13-trixie
 make test PYTHON3BIN=.venv3.14/bin/python
 ```
 
-Run the separate integration suite against Docker and an installed
-`python:3.13-trixie` image (no AI host required):
+`make test`, `make unittest`, and `make coverage` all discover the Docker sandbox
+tests alongside the mocked unit tests. They check actual TCP/UDP network isolation,
+host-file isolation, read-only filesystems, user identity and capabilities, and
+trigger the memory, output, process, file descriptor, and temporary-storage limits.
+They also verify that `/tmp` blocks execution. Timeout handling is tested with a
+mocked clock instead of waiting for real sandbox timeouts.
 
-```sh
-.venv3.14/bin/python -m unittest -v tests.docker_test
-```
 
 The tool loop retains assistant tool calls before adding their corresponding tool
 results, following the [OpenAI function calling flow](https://developers.openai.com/api/docs/guides/function-calling).
