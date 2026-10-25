@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import httpx2
 from openai import OpenAI
+from openai.types.chat.completion_create_params import ResponseFormat
 from termcolor import can_colorize
 
 from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult
@@ -46,7 +47,7 @@ class InterruptedStream(httpx2.SyncByteStream):
         self.closed = True
 
 
-class OutputTests(unittest.TestCase):
+class OutputFixture(unittest.TestCase):
     """Exercise the real SDK's SSE parsing and request serialization without a server."""
 
     def setUp(self) -> None:
@@ -66,6 +67,9 @@ class OutputTests(unittest.TestCase):
         ), client=self.client)
         self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run_py', return_value=RESULT))
 
+
+class OutputTests(OutputFixture):
+
     def test_both_tool_schemas_are_sent(self) -> None:
         for thinking in (False, True):
             with self.subTest(print_thinking=thinking):
@@ -83,6 +87,116 @@ class OutputTests(unittest.TestCase):
                 self.assertEqual(tools[1]['function']['parameters']['required'], ['code'])
                 self.assertEqual(tools[1]['function']['parameters']['properties']['stdin']['default'], '')
                 self.assertIn('set -euo pipefail', tools[1]['function']['description'])
+
+    def test_response_format_is_used_only_for_the_final_answer(self) -> None:
+        formats :list[tuple[ResponseFormat, bool]] = [
+            ({'type': 'text'}, False), ({'type': 'json_object'}, False),
+            ({'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}}}, False),
+            ({'type': 'json_schema', 'json_schema': {
+                'name': 'answer', 'strict': True, 'schema': {
+                    'type': 'object', 'properties': {'answer': {'type': 'integer'}}, 'required': ['answer'], 'additionalProperties': False,
+                },
+            }}, True),
+        ]
+        for thinking in (False, True):
+            for response_format, has_schema_hint in formats:
+                with self.subTest(print_thinking=thinking, response_format=response_format):
+                    self.requests.clear()
+                    draft = '{"answer":42}' if response_format['type'] == 'text' else 'The answer is 42.'
+                    if thinking:
+                        self.responses.extend([
+                            stream_response({'tool_calls': [{'index': 0, **tool_call().model_dump()}]}, finish_reason='tool_calls'),
+                            stream_response({'content': draft}),
+                        ])
+                        if response_format['type'] != 'text':
+                            self.responses.append(stream_response({'content': '{"answer":42}'}))
+                        self.responses.append(stream_response({'content': 'plain answer'}))
+                    else:
+                        self.responses.extend(httpx2.Response(200, json=response.model_dump()) for response in (
+                            completion(calls=[tool_call()]), completion(draft),
+                        ))
+                        if response_format['type'] != 'text':
+                            self.responses.append(httpx2.Response(200, json=completion('{"answer":42}').model_dump()))
+                        self.responses.append(httpx2.Response(200, json=completion('plain answer').model_dump()))
+                    agent = Agent(AgentConfig(print_thinking=thinking), client=self.client, sandbox=self.agent.sandbox)
+                    chat = agent.new_chat()
+                    self.assertEqual(chat.run('Answer as JSON', response_format=response_format), '{"answer":42}')
+                    self.assertEqual(len(self.requests), 2 if response_format['type'] == 'text' else 3)
+                    first_messages = json.loads(self.requests[0].content)['messages']
+                    self.assertEqual(len(first_messages), 3 if has_schema_hint else 2)
+                    self.assertEqual(first_messages[1], {'role': 'user', 'content': 'Answer as JSON'})
+                    if has_schema_hint:
+                        self.assertIn('"answer"', first_messages[2]['content'])
+                    for request in self.requests[:2]:
+                        body = json.loads(request.content)
+                        self.assertIn('tools', body)
+                        if response_format['type'] == 'text':
+                            self.assertEqual(body['response_format'], response_format)
+                        else:
+                            self.assertNotIn('response_format', body)
+                    final_request = json.loads(self.requests[-1].content)
+                    self.assertEqual(final_request['response_format'], response_format)
+                    if response_format['type'] != 'text':
+                        self.assertNotIn('tools', final_request)
+                        self.assertEqual(final_request['tool_choice'], 'none')
+                        self.assertEqual(final_request['messages'][-1]['content'],
+                            'Convert the completed answer to the requested JSON format without changing its meaning.' if has_schema_hint
+                            else 'Convert the completed answer to JSON format without changing its meaning.')
+                    self.assertEqual(chat.messages[-1].get('content'), '{"answer":42}')
+                    self.assertEqual(chat.run('Now answer normally'), 'plain answer')
+                    self.assertNotIn('response_format', json.loads(self.requests[-1].content))
+
+    def test_ask_forwards_response_format(self) -> None:
+        self.responses.append(httpx2.Response(200, json=completion('The answer is 42.').model_dump()))
+        self.responses.append(httpx2.Response(200, json=completion('{"answer":42}').model_dump()))
+        agent = Agent(AgentConfig(), client=self.client, sandbox=self.agent.sandbox)
+        self.assertEqual(agent.ask('Answer as JSON', response_format={'type': 'json_object'}), '{"answer":42}')
+        self.assertEqual(json.loads(self.requests[-1].content)['response_format'], {'type': 'json_object'})
+
+    def test_intermediate_messages_follow_print_thinking(self) -> None:
+        formats :list[tuple[ResponseFormat, bool]] = [
+            ({'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}}}, False),
+            ({'type': 'json_schema', 'json_schema': {'name': 'total', 'schema': {
+                'type': 'object', 'properties': {'total': {'type': 'integer'}}, 'required': ['total'],
+            }}}, True),
+        ]
+        for thinking, tool_output in ((False, False), (False, True), (True, False), (True, True)):
+            for response_format, has_schema_hint in formats:
+                with self.subTest(print_thinking=thinking, print_tool_calls=tool_output, response_format=response_format):
+                    self.stderr.seek(0)
+                    self.stderr.truncate()
+                    if thinking:
+                        self.responses.extend([
+                            stream_response({'content': 'I will calculate.', 'tool_calls': [{'index': 0, **tool_call().model_dump()}]},
+                                finish_reason='tool_calls'),
+                            stream_response({'content': 'The total is '}, {'content': '42.\n'}),
+                            stream_response({'content': '{"total":42}'}),
+                        ])
+                    else:
+                        self.responses.extend(httpx2.Response(200, json=value.model_dump()) for value in (
+                            completion('I will calculate.', calls=[tool_call()]), completion('The total is 42.\n'), completion('{"total":42}'),
+                        ))
+                    agent = Agent(AgentConfig(print_thinking=thinking, print_tool_calls=tool_output),
+                        client=self.client, sandbox=self.agent.sandbox)
+                    self.assertEqual(agent.ask('Calculate', response_format=response_format), '{"total":42}')
+                    output = self.stderr.getvalue()
+                    if thinking:
+                        self.assertEqual(output.count('### Assistant\n'), 2)
+                        self.assertIn('### Assistant\nI will calculate.\n', output)
+                        self.assertIn('### Assistant\nThe total is 42.\n### Prompt\nConvert the completed answer', output)
+                        self.assertEqual(output.count('### Prompt\n'), 2 if has_schema_hint else 1)
+                        self.assertEqual('following final-answer schema' in output, has_schema_hint)
+                        if has_schema_hint:
+                            self.assertIn('"total": {"type": "integer"}', output)
+                            self.assertLess(output.index('### Prompt\n'), output.index('### Assistant\n'))
+                    else:
+                        self.assertNotIn('### Prompt', output)
+                        self.assertNotIn('### Assistant', output)
+                        self.assertNotIn('I will calculate.', output)
+                        self.assertNotIn('The total is 42.', output)
+                    self.assertEqual('### Tool call:' in output, tool_output)
+                    self.assertNotIn('{"total":42}', output)
+                    self.assertEqual(self.stdout.getvalue(), '')
 
     def test_bash_code_and_stdin_are_printed(self) -> None:
         for stdin in (None, '', 'literal $text\n'):
@@ -119,6 +233,7 @@ class OutputTests(unittest.TestCase):
         arguments = tool_call().function.arguments
         first_response = stream_response(
             {'reasoning_content': 'I will '}, {'reasoning_content': 'calculate.'},
+            {'content': 'I will run Python.'},
             {'tool_calls': [{'index': 0, 'id': 'call-1', 'type': 'function', 'function': {
                 'name': 'python', 'arguments': arguments[:8],
             }}]},
@@ -131,6 +246,7 @@ class OutputTests(unittest.TestCase):
         def execute(code :str) -> SandboxResult:
             # Reasoning and the complete code must be visible before execution begins.
             self.assertIn('I will calculate.', self.stderr.getvalue())
+            self.assertIn('### Assistant\nI will run Python.\n', self.stderr.getvalue())
             self.assertIn(f"\n{code}\n", self.stderr.getvalue())
             return RESULT
         self.run_tool.side_effect = execute
@@ -140,7 +256,7 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(output.count('### Reasoning\n'), 2)
         self.assertEqual(output.count('### Tool call:'), 2)
         self.assertEqual(output.count('### Tool result:'), 2)
-        self.assertIn('I will calculate.\n### Tool call: python (call-1)\nprint(42)', output)
+        self.assertIn('I will calculate.\n### Assistant\nI will run Python.\n### Tool call: python (call-1)\nprint(42)', output)
         self.assertIn('Now summarize.\n', output)
         self.assertIn('### Tool result: call-1\n42\n### Tool call: python (call-2)', output)
         for field in ('exit_code', 'timed_out', 'output_limit_exceeded', 'oom_killed'):

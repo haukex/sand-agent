@@ -1,13 +1,17 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import runpy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import call, patch
 
 from docker.errors import DockerException, ImageNotFound
+from openai import omit
 from prompt_toolkit import PromptSession
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from termcolor import can_colorize
 
 from sb_py_agent import AgentConfig, SandboxResult
 from sb_py_agent.cli import main
@@ -33,7 +37,7 @@ class CLITests(unittest.TestCase):
             main()
         self.load.assert_called_once_with('custom.json5')
         self.agent_factory.assert_called_once_with(self.load.return_value)
-        self.chat.run.assert_called_once_with('question')
+        self.chat.run.assert_called_once_with('question', response_format=omit)
         self.agent.sandbox.run_bash.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n')
         self.assertEqual(self.stderr.getvalue(), '')
@@ -50,6 +54,58 @@ class CLITests(unittest.TestCase):
                 self.assertEqual(config.llm, self.load.return_value.llm)
         self.assertFalse(self.load.return_value.print_thinking)
         self.assertFalse(self.load.return_value.print_tool_calls)
+
+    def test_json_object_output_is_uncolored(self) -> None:
+        self.chat.run.return_value = '{"données": [1, true, {"nested": null}]}'
+        self.addCleanup(can_colorize.cache_clear)
+        can_colorize.cache_clear()
+        with patch.dict('os.environ', {'FORCE_COLOR': '1'}, clear=True), patch('sys.argv', ['sb-py-agent', '--json', 'question']):
+            main()
+        self.chat.run.assert_called_once_with('question', response_format={
+            'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}},
+        })
+        self.assertEqual(self.output.getvalue(), '{"données": [1, true, {"nested": null}]}\n')
+
+    def test_schema_file_and_json_flag_precedence(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'answer.json'
+            path.write_text('{"type":"object","properties":{"données":{"type":"string"}}}', encoding='utf-8')
+            self.chat.run.return_value = '{"données":"answer"}'
+            for flags in ([], ['--json']):
+                with self.subTest(flags=flags), patch('sys.argv', ['sb-py-agent', '--schema', str(path), *flags, 'question']):
+                    self.chat.run.reset_mock()
+                    main()
+                    self.chat.run.assert_called_once_with('question', response_format={
+                        'type': 'json_schema', 'json_schema': {
+                            'name': 'response', 'schema': {'type': 'object', 'properties': {'données': {'type': 'string'}}},
+                        },
+                    })
+        self.assertEqual(self.output.getvalue(), '{"données":"answer"}\n' * 2)
+
+    def test_schema_load_errors_precede_agent_startup(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'schema.json'
+            for content in (None, b'{', b'[]', b'\xff'):
+                with self.subTest(content=content), patch('sys.argv', ['sb-py-agent', '--schema', str(path), 'question']):
+                    if content is not None:
+                        path.write_bytes(content)
+                    self.stderr.seek(0)
+                    self.stderr.truncate()
+                    with self.assertRaises(SystemExit) as caught:
+                        main()
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn('Cannot load schema:', self.stderr.getvalue())
+        self.load.assert_not_called()
+        self.agent_factory.assert_not_called()
+
+    def test_interactive_json_format_applies_to_every_turn(self) -> None:
+        self.chat.run.side_effect = ['{"answer":1}', '{"answer":2}']
+        with patch('sys.argv', ['sb-py-agent', '--json']), patch('builtins.input', side_effect=['first', 'second', EOFError]):
+            main()
+        self.assertEqual([item.kwargs for item in self.chat.run.call_args_list], [{
+            'response_format': {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}}},
+        }] * 2)
+        self.assertEqual(self.output.getvalue(), '{"answer":1}\n{"answer":2}\n\n')
 
     def test_interactive_conversation(self) -> None:
         self.chat.run.side_effect = ['one', 'two']

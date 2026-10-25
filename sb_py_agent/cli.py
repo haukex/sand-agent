@@ -1,10 +1,14 @@
 """Command-line access to single turns and interactive conversations."""
 
 import argparse
+from pathlib import Path
 import sys
 
+from openai import Omit, omit
+from openai.types.chat.completion_create_params import ResponseFormat
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import ANSI
+from pydantic import TypeAdapter
 from termcolor import colored, cprint
 
 from .agent import Agent
@@ -15,15 +19,30 @@ from .config import AgentConfig
 def main() -> None:
     parser = argparse.ArgumentParser(description='Chat with an LLM that can execute sandboxed Python and Bash.')
     parser.add_argument('--config', default='config.json5', help='JSON5 configuration file (default: config.json5)')
-    parser.add_argument('-v', '--verbose', action='store_true', help='Stream reasoning and print tool calls/results to stderr')
+    parser.add_argument('-v', '--verbose', action='store_true', help='Show reasoning, intermediate messages, and tool calls/results on stderr')
+    parser.add_argument('--schema', type=Path, metavar='FILE', help='JSON Schema file for the final response (implies --json)')
+    parser.add_argument('--json', action='store_true', dest='json_output', help='Return any JSON object, or follow --schema if supplied')
     parser.add_argument('prompt', nargs='?', help='Run a single turn; omit for an interactive conversation')
     args = parser.parse_args()
+    response_format :ResponseFormat|Omit = omit
+    if args.schema is not None or args.json_output:
+        schema :dict[str, object] = {'type': 'object'}
+        if args.schema is not None:
+            try:
+                schema = TypeAdapter(dict[str, object]).validate_json(args.schema.expanduser().read_text(encoding='utf-8'), strict=True)
+            except (OSError, UnicodeError, ValueError) as ex:
+                parser.error(f"Cannot load schema: {ex}")
+        response_format = {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': schema}}
     config = AgentConfig.from_file(args.config)
     if args.verbose:
         config = config.model_copy(update={'print_thinking': True, 'print_tool_calls': True})
     with Agent(config) as agent:
         if args.prompt is not None:
-            cprint(agent.new_chat().run(args.prompt), 'green')
+            answer = agent.new_chat().run(args.prompt, response_format=response_format)
+            if isinstance(response_format, Omit):
+                cprint(answer, 'green')
+            else:
+                print(answer)
             return
         try:
             cprint('Checking sandbox...', 'yellow', file=sys.stderr, flush=True)
@@ -41,6 +60,10 @@ def main() -> None:
             while True:
                 prompt = session.prompt() if session is not None else input(input_prompt)
                 if prompt.strip():
-                    cprint(chat.run(prompt), 'green')
+                    answer = chat.run(prompt, response_format=response_format)
+                    if isinstance(response_format, Omit):
+                        cprint(answer, 'green')
+                    else:
+                        print(answer)
         except (EOFError, KeyboardInterrupt):
             print()

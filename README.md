@@ -36,8 +36,8 @@ the error and exits.
 Terminal output uses `termcolor` to distinguish prompts, answers, reasoning, and
 tool diagnostics. Set `NO_COLOR=1` to disable colors or `FORCE_COLOR=1` to force them.
 
-Add `-v` / `--verbose` to stream reasoning and display tool names, code, Bash stdin,
-and tool results as the agent works:
+Add `-v` / `--verbose` to stream reasoning and display intermediate prompts and
+responses, tool names, code, Bash stdin, and tool results as the agent works:
 
 ```sh
 sb-py-agent --verbose --config config.json5 'List the files in /work.'
@@ -49,8 +49,27 @@ the LM Studio example; models/backends that omit it still work. Tool calls are
 displayed in full before execution, after their streamed arguments are assembled.
 To enable either output independently or persist the preference, set the top-level
 `print_thinking` and/or `print_tool_calls` options in `config.json5` (both default
-to `false`). `--verbose` enables both. `ChatSession.run()` returns the
+to `false`). `print_thinking` also displays injected schema/formatting prompts and
+intermediate assistant text. `--verbose` enables both. `ChatSession.run()` returns the
 final answer without printing it, so callers can display it once themselves.
+
+Use `--schema FILE` to load a UTF-8 JSON Schema object for the final response, or
+`--json` for an unrestricted JSON object. `--schema` implies `--json` and takes
+precedence when both are given. Structured responses are printed without colors.
+The format applies to every turn in interactive mode.
+
+```sh
+sb-py-agent --json 'List the workspace files as JSON.'
+sb-py-agent --schema answer.schema.json 'Calculate the total.'
+```
+
+The schema file contains the schema itself, such as
+`{"type":"object","properties":{"total":{"type":"number"}},"required":["total"]}`.
+The CLI sends `response_format: {"type":"json_schema", "json_schema":{"name":"response", "schema":...}}`;
+`--json` uses `{"type":"object"}` as the schema. It leaves `strict` unset so open
+objects and backend-specific schema support remain available. Schema enforcement
+and supported features depend on the configured model/server; see the
+[OpenAI Structured Outputs documentation](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=chat).
 
 ```python
 from sb_py_agent import Agent, AgentConfig
@@ -70,6 +89,49 @@ on a chat must not overlap. Configuration can also be constructed directly with
 `AgentConfig`, `LLMConfig`, and `SandboxConfig`. An injected `OpenAI` client remains
 owned by its caller; a client constructed by `Agent` is closed by its context
 manager or `close()`.
+
+`chat.run(prompt, response_format=...)` and `agent.ask(prompt, response_format=...)`
+accept a Pydantic model class or the SDK's `ResponseFormat` dictionaries (`text`,
+`json_object`, or `json_schema`). A Pydantic class returns a validated instance of
+that class, with the return type inferred by type checkers. Dictionaries and an
+omitted format return text; use `json.loads()` to parse JSON text. Each call chooses
+its own format, so successive turns can return different types.
+
+For JSON and Pydantic output, the agent first completes the task and tool loop
+without a response-format constraint. Specific schemas are supplied as prompt
+context so the agent can gather the required information; generic JSON object
+output needs no schema hint. Once it has an answer,
+one additional request formats it with the requested schema and tools disabled.
+This supports backends such as llama.cpp's Gemma 4 parser, where response schemas
+take precedence over tool-call generation. Both streaming modes use this process.
+Ordinary text responses use the normal tool loop without an extra formatting request.
+The extra request counts toward `max_steps`.
+
+```python
+from pydantic import BaseModel
+
+class Total(BaseModel):
+    total :float
+
+result = chat.run('Calculate the total.', response_format=Total)  # Inferred as Total.
+print(result.total)
+text = chat.run('Explain the calculation.')                    # Inferred as str.
+json_text = agent.ask('Return a JSON object.', response_format={'type': 'json_object'})
+```
+
+Pydantic calls use the SDK's parsing helpers and strict Python/Bash tool schemas.
+Strict Bash tool calls include `stdin`, using `""` when no input is needed. Other
+formats use non-strict tool schemas with optional Bash stdin. The SDK generates
+the strict schemas from the Pydantic models. The configured model/server must
+support these schemas.
+
+For Pydantic calls, refusals and missing parsed output raise `AgentError`; SDK
+parsing and validation errors propagate. Strict tool-argument parsing can fail
+before the dispatcher returns a `ToolError`. For text/dictionary formats, refusals
+are returned as text. Failed turns leave history uncommitted, while completed
+workspace writes persist. History contains response text and backend metadata;
+SDK parsing fields and parsed model instances are excluded. History also retains
+any schema hint, the draft answer, and formatting instruction used for structured turns.
 
 The tools are `python(code)` and `bash(code, stdin='')`.
 Bash runs the supplied code with `bash -c` in `/work`; the agent can run saved

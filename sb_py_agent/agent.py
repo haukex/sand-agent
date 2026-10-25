@@ -1,17 +1,19 @@
 """A synchronous, stateful Chat Completions agent with sandboxed Python and Bash tools."""
 
 from copy import deepcopy
+import json
 import os
 import stat
 import sys
 from types import TracebackType
-from typing import Self
+from typing import Self, overload
 
-from openai import ContentFilterFinishReasonError, LengthFinishReasonError, OpenAI
+from openai import ContentFilterFinishReasonError, LengthFinishReasonError, Omit, OpenAI, omit, pydantic_function_tool
 from openai.types.chat import (
     ChatCompletion, ChatCompletionAssistantMessageParam, ChatCompletionMessageFunctionToolCall,
-    ChatCompletionMessageParam, ChatCompletionToolParam,
+    ChatCompletionMessageParam, ChatCompletionToolParam, ChatCompletionUserMessageParam,
 )
+from openai.types.chat.completion_create_params import ResponseFormat
 from pydantic import BaseModel, ConfigDict, ValidationError
 from termcolor import cprint
 
@@ -19,6 +21,9 @@ from .config import AgentConfig
 from .sandbox_runner import SandboxResult, SandboxRunner
 
 # spell: ignore NONBLOCK RDONLY cprint fstat
+
+ResponseFormatInput = ResponseFormat|type[BaseModel]|Omit
+
 
 class PythonArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
@@ -45,10 +50,14 @@ BASH_TOOL :ChatCompletionToolParam = {
     'function': {
         'name': 'bash',
         'description': 'Run Bash code in /work. Files persist; shell state resets each call. '
-            'Optional stdin is literal text followed by EOF. Use set -euo pipefail for substantial scripts. No external network.',
+            'Stdin is literal text followed by EOF; use an empty string for none. '
+            'Use set -euo pipefail for substantial scripts. No external network.',
         'parameters': BashArguments.model_json_schema(),
     },
 }
+
+STRICT_PYTHON_TOOL = pydantic_function_tool(PythonArguments, name='python', description=PYTHON_TOOL['function'].get('description'))
+STRICT_BASH_TOOL = pydantic_function_tool(BashArguments, name='bash', description=BASH_TOOL['function'].get('description'))
 
 
 class ToolError(BaseModel):
@@ -60,7 +69,20 @@ class ToolError(BaseModel):
 
 
 class AgentError(RuntimeError):
-    """The model returned an incomplete response or exceeded a turn's budget."""
+    """The model refused, returned an incomplete response, or failed to finish a usable turn."""
+
+
+def _schema_hint(response_format :ResponseFormatInput) -> str|None:
+    if isinstance(response_format, type):
+        schema = response_format.model_json_schema()
+    elif isinstance(response_format, dict) and response_format['type'] == 'json_schema':
+        schema = response_format['json_schema'].get('schema', {'type': 'object'})
+    else:
+        return None
+    if schema == {'type': 'object'}:
+        return None
+    return 'For this turn, complete the task using tools as needed for the following final-answer schema. Formatting happens afterwards:\n' + \
+        json.dumps(schema, ensure_ascii=False)
 
 
 class Agent:
@@ -89,9 +111,15 @@ class Agent:
     def new_chat(self, *, system_prompt :str|None = None) -> ChatSession:
         return ChatSession(client=self, system_prompt=self.config.system_prompt if system_prompt is None else system_prompt)
 
-    def ask(self, prompt :str) -> str:
+    @overload
+    def ask[ResponseT :BaseModel](self, prompt :str, *, response_format :type[ResponseT]) -> ResponseT: ...
+
+    @overload
+    def ask(self, prompt :str, *, response_format :ResponseFormat|Omit = omit) -> str: ...
+
+    def ask(self, prompt :str, *, response_format :ResponseFormatInput = omit) -> str|BaseModel:
         """Run a single turn in a fresh conversation."""
-        return self.new_chat().run(prompt)
+        return self.new_chat().run(prompt, response_format=response_format)
 
     def dispatch(self, call :ChatCompletionMessageFunctionToolCall) -> SandboxResult|ToolError:
         """Validate model-supplied arguments before crossing the sandbox boundary."""
@@ -165,15 +193,36 @@ class ChatSession:
                 'content': f"# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\n{self._workspace_instructions}\n</INSTRUCTIONS>",
             })
 
-    def _complete(self, messages :list[ChatCompletionMessageParam]) -> ChatCompletion:
-        if not self.client.config.print_thinking:
-            return self.client.client.chat.completions.create(
-                model=self.client.config.llm.model, messages=messages, tools=[PYTHON_TOOL, BASH_TOOL],
-            )
+    def _append_intermediate(self, messages :list[ChatCompletionMessageParam],
+            *new_messages :ChatCompletionUserMessageParam|ChatCompletionAssistantMessageParam) -> None:
+        for message in new_messages:
+            messages.append(message)
+            content = message.get('content')
+            if self.client.config.print_thinking and isinstance(content, str) and content:
+                is_prompt = message['role'] == 'user'
+                cprint('### Prompt' if is_prompt else '### Assistant', 'cyan' if is_prompt else 'green',
+                    attrs=['bold'], file=sys.stderr, flush=True)
+                cprint(content, 'cyan' if is_prompt else 'green', end='' if content.endswith('\n') else '\n', file=sys.stderr, flush=True)
+
+    def _complete(self, messages :list[ChatCompletionMessageParam], response_format :ResponseFormatInput,
+            *, formatting :bool = False) -> ChatCompletion:
+        tools = omit if formatting else [STRICT_PYTHON_TOOL, STRICT_BASH_TOOL] if isinstance(response_format, type) else [PYTHON_TOOL, BASH_TOOL]
+        include_format = formatting or (isinstance(response_format, dict) and response_format['type'] == 'text')
         reasoning_seen = False
         try:
+            if not self.client.config.print_thinking:
+                if isinstance(response_format, type):
+                    return self.client.client.chat.completions.parse(
+                        model=self.client.config.llm.model, messages=messages, tools=tools,
+                        response_format=response_format if include_format else omit, tool_choice='none' if formatting else omit,
+                    )
+                return self.client.client.chat.completions.create(
+                    model=self.client.config.llm.model, messages=messages, tools=tools,
+                    response_format=response_format if include_format else omit, tool_choice='none' if formatting else omit,
+                )
             with self.client.client.chat.completions.stream(
-                model=self.client.config.llm.model, messages=messages, tools=[PYTHON_TOOL, BASH_TOOL],
+                model=self.client.config.llm.model, messages=messages, tools=tools,
+                response_format=response_format if include_format else omit, tool_choice='none' if formatting else omit,
             ) as stream:
                 for event in stream:
                     if event.type == 'chunk':
@@ -195,16 +244,28 @@ class ChatSession:
             if reasoning_seen:
                 print(file=sys.stderr, flush=True)
 
-    def run(self, prompt :str) -> str:
-        """Append a user turn and run tools until the model returns its final text."""
+    @overload
+    def run[ResponseT :BaseModel](self, prompt :str, *, response_format :type[ResponseT]) -> ResponseT: ...
+
+    @overload
+    def run(self, prompt :str, *, response_format :ResponseFormat|Omit = omit) -> str: ...
+
+    # Keep turn validation, history updates, and tool dispatch together despite their combined local-variable count.
+    def run(self, prompt :str, *, response_format :ResponseFormatInput = omit) -> str|BaseModel:  # pylint: disable=too-many-locals
+        """Run a turn; a Pydantic response class returns its parsed instance, otherwise return text."""
         if self.client.closed:
             raise RuntimeError('Agent is closed')
         messages = self.messages
         messages.append({'role': 'user', 'content': prompt})
         calls_used = 0
+        formatting = False
+        needs_formatting = not isinstance(response_format, Omit) and not (
+            isinstance(response_format, dict) and response_format['type'] == 'text')
+        if schema_hint := _schema_hint(response_format):
+            self._append_intermediate(messages, {'role': 'user', 'content': schema_hint})
 
         for _ in range(self.client.config.max_steps):
-            response = self._complete(messages)
+            response = self._complete(messages, response_format, formatting=formatting)
             if len(response.choices) != 1:
                 raise AgentError('Expected exactly one completion choice')
             choice = response.choices[0]
@@ -226,10 +287,30 @@ class ChatSession:
                 assistant.pop('tool_calls', None)
                 content = message.content or message.refusal or ''
                 assistant['content'] = content
+                if needs_formatting and not formatting and not message.refusal:
+                    self._append_intermediate(messages, assistant, {
+                        'role': 'user',
+                        'content': (
+                            'Convert the completed answer to the requested JSON format without changing its meaning.' if schema_hint
+                            else 'Convert the completed answer to JSON format without changing its meaning.'
+                        ),
+                    })
+                    formatting = True
+                    continue
+                if isinstance(response_format, type):
+                    if message.refusal:
+                        raise AgentError(f"Model refused: {message.refusal}")
+                    parsed = getattr(message, 'parsed', None)
+                    if not isinstance(parsed, response_format):
+                        raise AgentError('Model did not return a parsed response')
+                else:
+                    parsed = content
                 messages.append(assistant)
                 self._messages = messages
-                return content
+                return parsed
 
+            if formatting:
+                raise AgentError('Model requested tools during final formatting')
             # Validate the entire batch before executing any call in it.
             if calls_used + len(message.tool_calls) > self.client.config.max_tool_calls:
                 raise AgentError('Tool-call budget exhausted')
@@ -240,7 +321,7 @@ class ChatSession:
                 calls.append(call)
             if any(not call.id for call in calls) or len({call.id for call in calls}) != len(calls):
                 raise AgentError('Tool calls must have distinct, nonempty IDs')
-            messages.append(assistant)
+            self._append_intermediate(messages, assistant)
             for call in calls:
                 calls_used += 1
                 if self.client.config.print_tool_calls:
