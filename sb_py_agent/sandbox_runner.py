@@ -1,11 +1,13 @@
 """Execute untrusted Python only in disposable, restricted Docker containers."""
 
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from functools import partial
 import os
 import select
 from socket import SocketIO
 import struct
+from threading import Event
 import time
 from typing import Protocol, TypedDict
 from uuid import uuid4
@@ -34,18 +36,14 @@ class _OutputSocket(Protocol):
 
 
 class _AttachedOutput:
-    """Read Docker's multiplexed attachment without swallowing transport errors."""
+    """Drain Docker's attachment independently of blocking control requests."""
 
     def __init__(self, stream :SocketIO|_OutputSocket, limit :int):
         self.stream = stream
-        self.limit = limit
         self.output = bytearray()
         self.exceeded = False
-        self.closed = False
-        self._pending = bytearray()
-        self._remaining = 0
         self._response :Response|None = getattr(stream, '_response', None)
-        self._released = False
+        self._stop = Event()
         try:
             self._poller = select.poll()
             if isinstance(stream, SocketIO):
@@ -54,56 +52,77 @@ class _AttachedOutput:
                 # A partial TLS record must not block execution deadlines or cleanup.
                 stream.settimeout(0.1)
         except Exception:
-            self.close()
+            self._close_stream()
             raise
+        self._executor = ThreadPoolExecutor(max_workers=1)
+        self._future = self._executor.submit(self._read, limit)
+
+    @property
+    def closed(self) -> bool:
+        return self._future.done()
 
     def close(self) -> None:
-        if not self._released:
-            self._released = True
-            self.closed = True
-            # The response owns the socket; closing SocketIO first breaks HTTP cleanup.
-            if self._response is not None:
-                self._response.close()
-            else:
-                self.stream.close()
+        self._stop.set()
+        try:
+            self._future.result()
+        finally:
+            self._executor.shutdown()
+
+    def _close_stream(self) -> None:
+        # The response owns the socket; closing SocketIO first breaks HTTP cleanup.
+        if self._response is not None:
+            self._response.close()
+        else:
+            self.stream.close()
 
     def collect(self) -> None:
         if self.closed:
             time.sleep(0.1)
-            return
+        else:
+            wait((self._future,), timeout=0.1)
+        if self.closed:
+            self._future.result()
+
+    def _read(self, limit :int) -> None:
+        pending = bytearray()
+        remaining = 0
         try:
-            if isinstance(self.stream, SocketIO):
-                if not self._poller.poll(100):
+            while not self._stop.is_set():
+                try:
+                    if isinstance(self.stream, SocketIO):
+                        if not self._poller.poll(100):
+                            continue
+                        chunk = self.stream.read(64 * 1024)
+                    else:
+                        # TLS and SSH can buffer data that descriptor polling cannot see.
+                        chunk = self.stream.recv(64 * 1024)
+                except TimeoutError:
+                    continue
+                if chunk is None:
+                    continue
+                if not chunk:
+                    if pending or remaining:
+                        raise RuntimeError('Truncated Docker output frame')
                     return
-                chunk = self.stream.read(64 * 1024)
-            else:
-                # TLS and SSH can buffer data that descriptor polling cannot see.
-                chunk = self.stream.recv(64 * 1024)
-        except TimeoutError:
-            return
-        if chunk is None:
-            return
-        if not chunk:
-            if self._pending or self._remaining:
-                raise RuntimeError('Truncated Docker output frame')
-            self.closed = True
-            return
-        self._pending.extend(chunk)
-        while self._pending:
-            if not self._remaining:
-                if len(self._pending) < 8:
-                    return
-                stream_id, self._remaining = struct.unpack('>BxxxI', self._pending[:8])
-                del self._pending[:8]
-                if stream_id not in (1, 2):
-                    raise RuntimeError('Invalid Docker output stream')
-            size = min(self._remaining, len(self._pending))
-            available = self.limit - len(self.output)
-            self.output.extend(self._pending[:min(size, available)])
-            if size > available:
-                self.exceeded = True
-            del self._pending[:size]
-            self._remaining -= size
+                pending.extend(chunk)
+                while pending:
+                    if not remaining:
+                        if len(pending) < 8:
+                            break
+                        stream_id, remaining = struct.unpack('>BxxxI', pending[:8])
+                        del pending[:8]
+                        if stream_id not in (1, 2):
+                            raise RuntimeError('Invalid Docker output stream')
+                    size = min(remaining, len(pending))
+                    available = limit - len(self.output)
+                    self.output.extend(pending[:min(size, available)])
+                    if size > available:
+                        self.exceeded = True
+                        return
+                    del pending[:size]
+                    remaining -= size
+        finally:
+            self._close_stream()
 
 
 class SandboxRunner:

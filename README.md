@@ -100,6 +100,7 @@ output overflow, and OOM flags. Docker/transport failures, incomplete model
 responses, and exhausted budgets raise exceptions. Failed turns leave conversation
 history unchanged, but completed workspace writes persist. Output is captured through
 a direct attachment established before execution, independently of Docker log rotation.
+A background reader drains it during Docker status requests and closes it on output overflow.
 
 The main sandboxing goal is data protection: limit which host files generated code
 can read or modify, and block direct network access from that code. Containers

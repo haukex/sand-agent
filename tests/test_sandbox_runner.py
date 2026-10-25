@@ -4,6 +4,7 @@ from pathlib import Path
 from socket import SocketIO, socket
 import struct
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import ANY, MagicMock, call, patch
 
@@ -225,6 +226,26 @@ class SandboxRunnerTests(_SandboxFixture):
 
 class OutputTests(_SandboxFixture):
 
+    def test_output_limit_closes_attachment_while_inspection_blocks(self) -> None:
+        inspecting = Event()
+        closed = Event()
+        def read_output(_size :int) -> bytes:
+            self.assertTrue(inspecting.wait(2), 'Docker inspection never started')
+            return struct.pack('>BxxxI', 1, 8) + b'abcdefgh'
+        def inspect_container() -> None:
+            inspecting.set()
+            self.assertTrue(closed.wait(2), 'Output collection stalled during Docker inspection')
+        self.stream.read.side_effect = read_output
+        self.stream.close.side_effect = closed.set
+        self.container.reload.side_effect = inspect_container
+        result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=4)).run('pass')
+        self.assertEqual(result['output'], 'abcd')
+        self.assertTrue(result['output_limit_exceeded'])
+        self.assertFalse(result['timed_out'])
+        self.stream.read.assert_called_once_with(64 * 1024)
+        self.stream.close.assert_called_once()
+        self.docker.api.remove_container.assert_called_once_with(ANY, force=True, v=True)
+
     def test_exited_output_overflow_stops_before_drain_timeout(self) -> None:
         # Leave a partial frame and unread output beyond the cap; draining it would exhaust the deadline.
         self.stream.read.side_effect = [struct.pack('>BxxxI', 1, 32) + b'abcdefgh', b'ijklmnop', b'qrstuvwx', b'yz012345', b'']
@@ -286,9 +307,7 @@ class OutputTests(_SandboxFixture):
             if self.container.reload.call_count == 4:
                 self.container.attrs['State'].update(Status='dead')
         self.container.reload.side_effect = exit_container
-        with patch('sb_py_agent.sandbox_runner.time.sleep') as sleep:
-            result = self.runner.run('pass')
-        sleep.assert_called_once_with(0.1)
+        result = self.runner.run('pass')
         self.assertEqual(result['exit_code'], 137)
         self.assertTrue(result['oom_killed'])
         self.container.kill.assert_not_called()
@@ -298,7 +317,7 @@ class OutputTests(_SandboxFixture):
             with self.subTest(overflow=overflow):
                 self.container.attrs['State'].update(Status='running')
                 self.container.kill.reset_mock()
-                self.set_output(struct.pack('>BxxxI', 1, 6) + b'hello\n')
+                self.set_output(struct.pack('>BxxxI', 1, 6) + b'hello\n' if overflow else b'', close_writer=overflow)
                 response = Response()
                 response.status_code = 409
                 def exit_before_kill(error_response :Response = response) -> None:
