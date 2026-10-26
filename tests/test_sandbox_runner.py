@@ -17,7 +17,7 @@ from urllib3.exceptions import ProtocolError
 
 from sb_py_agent import SandboxConfig, SandboxResult, SandboxRunner
 
-# spell: ignore healthcheck memswap nofile rprivate ulimits
+# spell: ignore Bxxx healthcheck ijklmnop memswap nofile qrstuvwx rprivate ulimits
 
 class SandboxFixture(unittest.TestCase):
 

@@ -16,6 +16,7 @@ from termcolor import can_colorize
 from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult
 from .test_agent import RESULT, completion, tool_call
 
+# spell: ignore mexit
 
 def stream_response(*deltas :dict[str, object], finish_reason :str = 'stop') -> httpx2.Response:
     choices :list[dict[str, object]] = [

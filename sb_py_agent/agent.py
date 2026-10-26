@@ -51,7 +51,7 @@ BASH_TOOL :ChatCompletionToolParam = {
         'name': 'bash',
         'description': 'Run Bash code in /work. Files persist; shell state resets each call. '
             'Stdin is literal text followed by EOF; use an empty string for none. '
-            'Use set -euo pipefail for substantial scripts. No external network.',
+            'Use `set -euo pipefail` for substantial scripts. No external network.',
         'parameters': BashArguments.model_json_schema(),
     },
 }
@@ -165,17 +165,18 @@ class ChatSession:
         self.client = client
         self.system_prompt = system_prompt
         self._workspace_instructions = ''
-        try:
-            # Do not follow workspace symlinks into host files or block on special files such as FIFOs.
-            fd = os.open(client.sandbox.config.workdir.expanduser() / 'AGENTS.md', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            pass
-        else:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                os.close(fd)
-                raise ValueError('Workspace AGENTS.md must be a regular file')
-            with os.fdopen(fd, 'r', encoding='utf-8') as fh:
-                self._workspace_instructions = fh.read()
+        if not client.config.no_tools:
+            try:
+                # Do not follow workspace symlinks into host files or block on special files such as FIFOs.
+                fd = os.open(client.sandbox.config.workdir.expanduser() / 'AGENTS.md', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                pass
+            else:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.close(fd)
+                    raise ValueError('Workspace AGENTS.md must be a regular file')
+                with os.fdopen(fd, 'r', encoding='utf-8') as fh:
+                    self._workspace_instructions = fh.read()
         self._messages :list[ChatCompletionMessageParam] = []
         self.reset()
 
@@ -206,23 +207,24 @@ class ChatSession:
 
     def _complete(self, messages :list[ChatCompletionMessageParam], response_format :ResponseFormatInput,
             *, formatting :bool = False) -> ChatCompletion:
-        tools = omit if formatting else [STRICT_PYTHON_TOOL, STRICT_BASH_TOOL] if isinstance(response_format, type) else [PYTHON_TOOL, BASH_TOOL]
-        include_format = formatting or (isinstance(response_format, dict) and response_format['type'] == 'text')
+        no_tools = formatting or self.client.config.no_tools
+        tools = omit if no_tools else [STRICT_PYTHON_TOOL, STRICT_BASH_TOOL] if isinstance(response_format, type) else [PYTHON_TOOL, BASH_TOOL]
+        include_format = no_tools or (isinstance(response_format, dict) and response_format['type'] == 'text')
         reasoning_seen = False
         try:
             if not self.client.config.print_thinking:
                 if isinstance(response_format, type):
                     return self.client.client.chat.completions.parse(
                         model=self.client.config.llm.model, messages=messages, tools=tools,
-                        response_format=response_format if include_format else omit, tool_choice='none' if formatting else omit,
+                        response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
                     )
                 return self.client.client.chat.completions.create(
                     model=self.client.config.llm.model, messages=messages, tools=tools,
-                    response_format=response_format if include_format else omit, tool_choice='none' if formatting else omit,
+                    response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
                 )
             with self.client.client.chat.completions.stream(
                 model=self.client.config.llm.model, messages=messages, tools=tools,
-                response_format=response_format if include_format else omit, tool_choice='none' if formatting else omit,
+                response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
             ) as stream:
                 for event in stream:
                     if event.type == 'chunk':
@@ -259,9 +261,9 @@ class ChatSession:
         messages.append({'role': 'user', 'content': prompt})
         calls_used = 0
         formatting = False
-        needs_formatting = not isinstance(response_format, Omit) and not (
+        needs_formatting = not self.client.config.no_tools and not isinstance(response_format, Omit) and not (
             isinstance(response_format, dict) and response_format['type'] == 'text')
-        if schema_hint := _schema_hint(response_format):
+        if schema_hint := (None if self.client.config.no_tools else _schema_hint(response_format)):
             self._append_intermediate(messages, {'role': 'user', 'content': schema_hint})
 
         for _ in range(self.client.config.max_steps):
@@ -309,8 +311,9 @@ class ChatSession:
                 self._messages = messages
                 return parsed
 
-            if formatting:
-                raise AgentError('Model requested tools during final formatting')
+            if self.client.config.no_tools or formatting:
+                raise AgentError('Model requested tools while tools are disabled' if self.client.config.no_tools
+                    else 'Model requested tools during final formatting')
             # Validate the entire batch before executing any call in it.
             if calls_used + len(message.tool_calls) > self.client.config.max_tool_calls:
                 raise AgentError('Tool-call budget exhausted')

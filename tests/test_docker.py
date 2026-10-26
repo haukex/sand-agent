@@ -16,7 +16,7 @@ from docker.models.containers import Container
 from sb_py_agent import Agent, AgentConfig, SandboxConfig, SandboxRunner
 from .test_agent import completion, tool_call
 
-# spell: ignore EROFS Privs
+# spell: ignore DGRAM EMFILE ENETUNREACH ENOSPC EROFS NOFILE Privs RDONLY RLIMIT getrlimit waitpid
 
 class DockerFixture(unittest.TestCase):
 

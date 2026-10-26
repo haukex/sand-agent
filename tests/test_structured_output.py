@@ -3,7 +3,7 @@ from typing import assert_type
 from unittest.mock import patch
 
 import httpx2
-from openai import OpenAI
+from openai import Omit, OpenAI, omit
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.completion_create_params import ResponseFormat
 from pydantic import BaseModel
@@ -36,6 +36,61 @@ class PydanticOutputTests(OutputFixture):
                 self.responses.append(stream_response(delta, finish_reason=choice.finish_reason))
             else:
                 self.responses.append(httpx2.Response(200, json=response.model_dump()))
+
+    def test_no_tools_returns_each_format_in_one_request(self) -> None:
+        formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (
+            omit, {'type': 'text'}, {'type': 'json_object'},
+            {'type': 'json_schema', 'json_schema': {'name': 'total', 'schema': {
+                'type': 'object', 'properties': {'total': {'type': 'integer'}}, 'required': ['total'],
+            }}}, Total,
+        )
+        for thinking in (False, True):
+            for response_format in formats:
+                with self.subTest(print_thinking=thinking, response_format=response_format):
+                    self.requests.clear()
+                    self.queue(thinking, completion('{"total":42}'))
+                    agent = Agent(AgentConfig(no_tools=True, print_thinking=thinking, max_steps=1, system_prompt='Custom prompt'),
+                        client=self.client, sandbox=self.agent.sandbox)
+                    chat = agent.new_chat()
+                    self.assertEqual(chat.run('Answer', response_format=response_format),
+                        Total(total=42) if isinstance(response_format, type) else '{"total":42}')
+                    self.assertEqual(len(self.requests), 1)
+                    sent = json.loads(self.requests[0].content)
+                    self.assertNotIn('tools', sent)
+                    self.assertEqual(sent['tool_choice'], 'none')
+                    self.assertEqual(sent['messages'], [
+                        {'role': 'system', 'content': 'Custom prompt'}, {'role': 'user', 'content': 'Answer'},
+                    ])
+                    if isinstance(response_format, Omit):
+                        self.assertNotIn('response_format', sent)
+                    elif isinstance(response_format, type):
+                        self.assertEqual(sent['response_format']['json_schema']['name'], 'Total')
+                        self.assertTrue(sent['response_format']['json_schema']['strict'])
+                    else:
+                        self.assertEqual(sent['response_format'], response_format)
+                    self.assertEqual(len(chat.messages), 3)
+                    self.assertEqual(chat.messages[-1].get('content'), '{"total":42}')
+                    self.assertNotIn('parsed', chat.messages[-1])
+        self.run_tool.assert_not_called()
+
+    def test_no_tools_rejects_calls_without_changing_history(self) -> None:
+        formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (omit, {'type': 'json_object'}, Total)
+        for thinking in (False, True):
+            for response_format in formats:
+                for reason in ('stop', 'tool_calls'):
+                    with self.subTest(print_thinking=thinking, response_format=response_format, finish_reason=reason):
+                        response = completion(calls=[tool_call(), tool_call(name='bash', call_id='call-2')])
+                        response.choices[0].finish_reason = reason
+                        self.queue(thinking, response)
+                        agent = Agent(AgentConfig(no_tools=True, print_thinking=thinking), client=self.client, sandbox=self.agent.sandbox)
+                        chat = agent.new_chat()
+                        before = chat.messages
+                        with patch.object(agent, 'dispatch') as dispatch:
+                            with self.assertRaisesRegex(AgentError, 'requested tools while tools are disabled'):
+                                chat.run('Answer', response_format=response_format)
+                        dispatch.assert_not_called()
+                        self.assertEqual(chat.messages, before)
+        self.run_tool.assert_not_called()
 
     def test_return_type_and_strictness_can_change_each_turn(self) -> None:
         for thinking in (False, True):

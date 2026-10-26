@@ -20,7 +20,7 @@ from requests import Response
 
 from .config import SandboxConfig
 
-# spell: ignore healthcheck memswap nofile rprivate ulimits POLLIN Bxxx
+# spell: ignore Bxxx POLLIN healthcheck memswap nofile noprofile norc rprivate ulimits
 
 class SandboxResult(BaseModel):
     """Combined stdout/stderr and the sandbox process's exit status."""

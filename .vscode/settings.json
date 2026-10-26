@@ -30,6 +30,7 @@
     "cSpell.ignoreWords": [
         "Pydantic",
         "cpus",
+        "données",
         "getgid",
         "getuid",
         "igbpyutils",
@@ -38,6 +39,7 @@
         "noexec",
         "nosuid",
         "pids",
+        "pipefail",
         "pycache",
         "pylint",
         "runsc",
@@ -46,7 +48,8 @@
         "venv"
     ],
     "cSpell.words": [
-        "Sandboxed"
+        "Sandboxed",
+        "Sandboxing"
     ],
 }
 /* vim: set filetype=javascript ts=4 sw=4 expandtab : */

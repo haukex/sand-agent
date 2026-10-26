@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult, SandboxRunner
 from sb_py_agent.agent import ToolError
 
+# spell: ignore ELOOP mkfifo
 
 def tool_call(code :str = 'print(42)', *, call_id :str = 'call-1', name :str = 'python',
         stdin :str|None = None) -> ChatCompletionMessageFunctionToolCall:
@@ -237,6 +238,27 @@ class AgentTests(AgentFixture):
 
 
 class WorkspaceInstructionTests(AgentFixture):
+
+    def test_no_tools_skips_workspace_instructions_and_keeps_prompt_independent(self) -> None:
+        (self.workdir / 'AGENTS.md').write_text('Workspace instructions', encoding='utf-8')
+        agent = Agent(AgentConfig(no_tools=True), client=self.client, sandbox=self.agent.sandbox)
+        self.assertEqual(agent.config.system_prompt, AgentConfig().system_prompt)
+        self.create.return_value = completion('answer')
+        with patch('sb_py_agent.agent.os.open', side_effect=AssertionError('Workspace must not be read')) as open_file:
+            chat = agent.new_chat(system_prompt='Custom system instructions')
+            self.assertEqual(chat.run('question'), 'answer')
+            self.assertEqual(chat.messages[:2], [
+                {'role': 'system', 'content': 'Custom system instructions'}, {'role': 'user', 'content': 'question'},
+            ])
+            chat.reset()
+            self.assertEqual(chat.messages, [{'role': 'system', 'content': 'Custom system instructions'}])
+            self.assertEqual(agent.ask('fresh question'), 'answer')
+            self.assertEqual(self.create.call_args.kwargs['messages'][:2], [
+                {'role': 'system', 'content': agent.config.system_prompt}, {'role': 'user', 'content': 'fresh question'},
+            ])
+        open_file.assert_not_called()
+        self.run_tool.assert_not_called()
+        self.run_bash.assert_not_called()
 
     def test_instruction_snapshot_and_reset(self) -> None:
         path = self.workdir / 'AGENTS.md'

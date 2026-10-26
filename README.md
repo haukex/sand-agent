@@ -7,10 +7,11 @@ A synchronous tool-calling agent for an OpenAI-compatible Chat Completions serve
 Python and Bash code run in a new restricted Docker container for every tool call.
 Files in the configured workspace persist; interpreter and shell state do not.
 
-Requires Python 3.14+, Linux or WSL, a reachable Docker daemon, and an LLM server
-with function calling support. Run the harness as a non-root user with Docker
-access. The workspace must exist and be writable by that user's UID/GID inside
-the container. With a remote daemon, the bind-mount path must exist on the daemon's
+Requires Python 3.14+, Linux or WSL, and an LLM server. Tool execution requires a
+reachable Docker daemon and a model/server with function calling support. Run the
+harness as a non-root user with Docker access when using tools. The workspace
+must exist and be writable by that user's UID/GID inside the container. With a
+remote daemon, the bind-mount path must exist on the daemon's
 host as well. The daemon must support memory, swap, PID, and CPU limits; the runner
 rejects unsupported daemons and discarded resource limits before starting code.
 
@@ -28,10 +29,36 @@ runtime. The image must contain Python and Bash; the runner only uses images alr
 instead of `llm.api_key`. A missing variable fails at agent construction. Local
 `config.json5` and `work/` are ignored by Git.
 
-The same command is installed as `sb-py-agent`. Omit the prompt to start an
-interactive conversation; Ctrl-D or Ctrl-C exits. Before the first prompt, a simple
-sandbox execution checks Docker, Python, and Bash in the configured image. A failed check reports
-the error and exits.
+The same command is installed as `sb-py-agent`. With no positional prompt, redirected
+or piped stdin is read until EOF and sent as one prompt, preserving whitespace and
+line breaks. Empty or whitespace-only input is rejected. A positional prompt takes
+precedence and leaves stdin unread:
+
+```sh
+sb-py-agent < prompt.txt
+printf 'Hallo,\ndies ist ein test.\n' | sb-py-agent --plain 'Translate German to English.'
+```
+
+Omit the prompt with stdin connected to a terminal to start an interactive
+conversation; Ctrl-D or Ctrl-C exits. Before the first interactive prompt, a simple
+sandbox execution checks Docker, Python, and Bash in the configured image. A failed
+check reports the error and exits. Piped input produces one response for the entire
+input, rather than a conversation turn for each line. Stdin input works with tools,
+`--plain`, `--verbose`, `--json`, and `--schema`.
+
+Use `--plain SYSTEM_PROMPT` for a conversation with tools disabled and a replacement
+system prompt. It also skips workspace `AGENTS.md` loading and the interactive
+sandbox check, so Docker and an existing workspace are unnecessary. The system
+prompt must be non-empty. Configuration is still loaded for the model connection.
+Omit the positional question with stdin connected to a terminal to start an
+interactive plain conversation:
+
+```sh
+sb-py-agent --plain 'You are a concise translator.' 'Translate hello into German.'
+sb-py-agent --plain 'You are a concise translator.'
+```
+
+`--plain` can be combined with `--verbose`, `--json`, or `--schema`.
 
 Terminal output uses `termcolor` to distinguish prompts, answers, reasoning, and
 tool diagnostics. Set `NO_COLOR=1` to disable colors or `FORCE_COLOR=1` to force them.
@@ -90,6 +117,13 @@ on a chat must not overlap. Configuration can also be constructed directly with
 owned by its caller; a client constructed by `Agent` is closed by its context
 manager or `close()`.
 
+Set `AgentConfig(no_tools=True, system_prompt='...')` to disable tools in Python.
+The `no_tools` option defaults to `False` and can also be set in JSON5. It suppresses
+workspace instructions and the CLI's sandbox check, and unexpected model tool calls
+raise `AgentError` before execution. Tool availability and prompt selection are
+independent: `no_tools` leaves the configured system prompt intact, and
+`new_chat(system_prompt='...')` overrides that prompt for an individual chat.
+
 `chat.run(prompt, response_format=...)` and `agent.ask(prompt, response_format=...)`
 accept a Pydantic model class or the SDK's `ResponseFormat` dictionaries (`text`,
 `json_object`, or `json_schema`). A Pydantic class returns a validated instance of
@@ -97,8 +131,8 @@ that class, with the return type inferred by type checkers. Dictionaries and an
 omitted format return text; use `json.loads()` to parse JSON text. Each call chooses
 its own format, so successive turns can return different types.
 
-For JSON and Pydantic output, the agent first completes the task and tool loop
-without a response-format constraint. Specific schemas are supplied as prompt
+For JSON and Pydantic output with tools enabled, the agent first completes the task
+and tool loop without a response-format constraint. Specific schemas are supplied as prompt
 context so the agent can gather the required information; generic JSON object
 output needs no schema hint. Once it has an answer,
 one additional request formats it with the requested schema and tools disabled.
@@ -106,6 +140,10 @@ This supports backends such as llama.cpp's Gemma 4 parser, where response schema
 take precedence over tool-call generation. Both streaming modes use this process.
 Ordinary text responses use the normal tool loop without an extra formatting request.
 The extra request counts toward `max_steps`.
+
+With `no_tools=True`, the requested format is sent on the first request. JSON and
+Pydantic responses use one model request per turn, without a schema hint or a
+separate formatting request, in both streaming modes.
 
 ```python
 from pydantic import BaseModel
@@ -119,10 +157,11 @@ text = chat.run('Explain the calculation.')                    # Inferred as str
 json_text = agent.ask('Return a JSON object.', response_format={'type': 'json_object'})
 ```
 
-Pydantic calls use the SDK's parsing helpers and strict Python/Bash tool schemas.
-Strict Bash tool calls include `stdin`, using `""` when no input is needed. Other
-formats use non-strict tool schemas with optional Bash stdin. The SDK generates
-the strict schemas from the Pydantic models. The configured model/server must
+Pydantic calls use the SDK's parsing helpers and, when tools are enabled, strict
+Python/Bash tool schemas. Strict Bash tool calls include `stdin`, using `""` when no
+input is needed. Other formats use non-strict tool schemas with optional Bash stdin
+when tools are enabled. The SDK generates the strict schemas from the Pydantic
+models. The configured model/server must
 support these schemas.
 
 For Pydantic calls, refusals and missing parsed output raise `AgentError`; SDK
@@ -144,8 +183,9 @@ The Bash description recommends `set -euo pipefail` for substantial scripts;
 these options are enabled by the script itself. Both tools share resource limits,
 the workspace, and tool-call budgets. The runner also exposes `run_bash(code, stdin='')`.
 
-If the configured workspace contains a non-empty UTF-8 `AGENTS.md`, each new chat
-loads it as a separate user message before the task, using the instruction wrapper
+When tools are enabled and the configured workspace contains a non-empty UTF-8
+`AGENTS.md`, each new chat loads it as a separate user message before the task,
+using the instruction wrapper
 documented in the [OpenAI Codex prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide#using-agentsmd).
 The system prompt remains separate. The instructions apply to `/work` and remain
 in that chat across turns and `reset()`; start a new chat to pick up edits to the
@@ -230,3 +270,6 @@ mocked clock instead of waiting for real sandbox timeouts.
 The tool loop retains assistant tool calls before adding their corresponding tool
 results, following the [OpenAI function calling flow](https://developers.openai.com/api/docs/guides/function-calling).
 `basic_test.sh` demonstrates the underlying Docker restrictions directly.
+
+
+<!-- spell: ignore installdeps scriptname termcolor userspace -->

@@ -14,6 +14,7 @@ from .test_agent import RESULT, AgentFixture, completion, tool_call
 from .test_docker import DockerFixture
 from .test_sandbox_runner import SandboxFixture
 
+# spell: ignore Privs noprofile norc xdone
 
 class BashAgentTests(AgentFixture):
 

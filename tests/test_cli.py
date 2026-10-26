@@ -16,13 +16,15 @@ from termcolor import can_colorize
 from sb_py_agent import AgentConfig, SandboxResult
 from sb_py_agent.cli import main
 
+# spell: ignore firt
 
-class CLITests(unittest.TestCase):
+class CLIFixture(unittest.TestCase):
 
     def setUp(self) -> None:
         self.output = self.enterContext(redirect_stdout(StringIO()))
         self.stderr = self.enterContext(redirect_stderr(StringIO()))
-        self.enterContext(patch('sb_py_agent.cli.sys.stdin.isatty', return_value=False))
+        self.enterContext(patch('sb_py_agent.cli.sys.stdin.isatty', return_value=True))
+        self.session = self.enterContext(patch('sb_py_agent.cli.PromptSession')).return_value
         self.load = self.enterContext(patch('sb_py_agent.cli.AgentConfig.from_file', return_value=AgentConfig()))
         self.agent_factory = self.enterContext(patch('sb_py_agent.cli.Agent'))
         self.agent = self.agent_factory.return_value.__enter__.return_value
@@ -30,6 +32,9 @@ class CLITests(unittest.TestCase):
             output='', exit_code=0, timed_out=False, output_limit_exceeded=False, oom_killed=False,
         )
         self.chat = self.agent.new_chat.return_value
+
+
+class CLITests(CLIFixture):
 
     def test_single_turn(self) -> None:
         self.chat.run.return_value = 'answer'
@@ -55,32 +60,81 @@ class CLITests(unittest.TestCase):
         self.assertFalse(self.load.return_value.print_thinking)
         self.assertFalse(self.load.return_value.print_tool_calls)
 
+    def test_plain_overrides_configuration_and_combines_with_verbose(self) -> None:
+        self.chat.run.return_value = 'answer'
+        with patch('sys.argv', ['sb-py-agent', '--config', 'custom.json5', '--plain', 'Translate données.', '--verbose', 'question']):
+            main()
+        self.load.assert_called_once_with('custom.json5')
+        config = self.agent_factory.call_args.args[0]
+        self.assertTrue(config.no_tools)
+        self.assertEqual(config.system_prompt, 'Translate données.')
+        self.assertTrue(config.print_thinking)
+        self.assertTrue(config.print_tool_calls)
+        self.assertEqual(config.llm, self.load.return_value.llm)
+        self.assertEqual(config.sandbox, self.load.return_value.sandbox)
+        self.assertFalse(self.load.return_value.no_tools)
+        self.assertEqual(self.load.return_value.system_prompt, AgentConfig().system_prompt)
+        self.chat.run.assert_called_once_with('question', response_format=omit)
+        self.agent.sandbox.run_bash.assert_not_called()
+        self.assertEqual(self.output.getvalue(), 'answer\n')
+
+    def test_plain_requires_a_nonempty_system_prompt(self) -> None:
+        for values in ([], ['']):
+            with self.subTest(values=values), patch('sys.argv', ['sb-py-agent', '--plain', *values]):
+                with self.assertRaises(SystemExit) as caught:
+                    main()
+                self.assertEqual(caught.exception.code, 2)
+        self.load.assert_not_called()
+        self.agent_factory.assert_not_called()
+        self.assertIn('--plain requires a non-empty system prompt', self.stderr.getvalue())
+
+    def test_no_tools_interactive_skips_sandbox(self) -> None:
+        self.agent.sandbox.run_bash.side_effect = DockerException('Docker unavailable')
+        for flags, loaded_config in ((['--plain', 'Custom prompt'], AgentConfig()), ([], AgentConfig(no_tools=True))):
+            with self.subTest(flags=flags), patch('sys.argv', ['sb-py-agent', *flags]):
+                self.load.return_value = loaded_config
+                self.chat.run.side_effect = ['one', 'two']
+                self.session.prompt.side_effect = ['first', 'second', EOFError]
+                main()
+                config = self.agent_factory.call_args.args[0]
+                self.assertTrue(config.no_tools)
+                self.assertEqual(config.system_prompt, 'Custom prompt' if flags else loaded_config.system_prompt)
+        self.assertEqual([item.args for item in self.chat.run.call_args_list], [('first',), ('second',)] * 2)
+        self.agent.sandbox.run_bash.assert_not_called()
+        self.assertEqual(self.output.getvalue(), 'one\ntwo\n\n' * 2)
+        self.assertEqual(self.stderr.getvalue(), '')
+
     def test_json_object_output_is_uncolored(self) -> None:
         self.chat.run.return_value = '{"données": [1, true, {"nested": null}]}'
         self.addCleanup(can_colorize.cache_clear)
         can_colorize.cache_clear()
-        with patch.dict('os.environ', {'FORCE_COLOR': '1'}, clear=True), patch('sys.argv', ['sb-py-agent', '--json', 'question']):
-            main()
-        self.chat.run.assert_called_once_with('question', response_format={
-            'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}},
-        })
-        self.assertEqual(self.output.getvalue(), '{"données": [1, true, {"nested": null}]}\n')
+        for prompt_args in (['question'], []):
+            with self.subTest(prompt_args=prompt_args), patch.dict('os.environ', {'FORCE_COLOR': '1'}, clear=True):
+                self.chat.run.reset_mock()
+                with patch('sys.stdin', StringIO('question')), patch('sys.argv', ['sb-py-agent', '--json', *prompt_args]):
+                    main()
+                self.chat.run.assert_called_once_with('question', response_format={
+                    'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}},
+                })
+        self.assertEqual(self.output.getvalue(), '{"données": [1, true, {"nested": null}]}\n' * 2)
 
     def test_schema_file_and_json_flag_precedence(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'answer.json'
             path.write_text('{"type":"object","properties":{"données":{"type":"string"}}}', encoding='utf-8')
             self.chat.run.return_value = '{"données":"answer"}'
-            for flags in ([], ['--json']):
-                with self.subTest(flags=flags), patch('sys.argv', ['sb-py-agent', '--schema', str(path), *flags, 'question']):
-                    self.chat.run.reset_mock()
-                    main()
-                    self.chat.run.assert_called_once_with('question', response_format={
-                        'type': 'json_schema', 'json_schema': {
-                            'name': 'response', 'schema': {'type': 'object', 'properties': {'données': {'type': 'string'}}},
-                        },
-                    })
-        self.assertEqual(self.output.getvalue(), '{"données":"answer"}\n' * 2)
+            for flags in ([], ['--json'], ['--plain', 'Return JSON.']):
+                for prompt_args in (['question'], []):
+                    with self.subTest(flags=flags, prompt_args=prompt_args), patch('sys.stdin', StringIO('question')):
+                        self.chat.run.reset_mock()
+                        with patch('sys.argv', ['sb-py-agent', '--schema', str(path), *flags, *prompt_args]):
+                            main()
+                        self.chat.run.assert_called_once_with('question', response_format={
+                            'type': 'json_schema', 'json_schema': {
+                                'name': 'response', 'schema': {'type': 'object', 'properties': {'données': {'type': 'string'}}},
+                            },
+                        })
+        self.assertEqual(self.output.getvalue(), '{"données":"answer"}\n' * 6)
 
     def test_schema_load_errors_precede_agent_startup(self) -> None:
         with TemporaryDirectory() as directory:
@@ -100,7 +154,8 @@ class CLITests(unittest.TestCase):
 
     def test_interactive_json_format_applies_to_every_turn(self) -> None:
         self.chat.run.side_effect = ['{"answer":1}', '{"answer":2}']
-        with patch('sys.argv', ['sb-py-agent', '--json']), patch('builtins.input', side_effect=['first', 'second', EOFError]):
+        self.session.prompt.side_effect = ['first', 'second', EOFError]
+        with patch('sys.argv', ['sb-py-agent', '--json']):
             main()
         self.assertEqual([item.kwargs for item in self.chat.run.call_args_list], [{
             'response_format': {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}}},
@@ -109,7 +164,8 @@ class CLITests(unittest.TestCase):
 
     def test_interactive_conversation(self) -> None:
         self.chat.run.side_effect = ['one', 'two']
-        with patch('sys.argv', ['sb-py-agent']), patch('builtins.input', side_effect=[' ', 'first', 'second', EOFError]):
+        self.session.prompt.side_effect = [' ', 'first', 'second', EOFError]
+        with patch('sys.argv', ['sb-py-agent']):
             main()
         self.load.assert_called_once_with('config.json5')
         self.assertEqual([call.args for call in self.chat.run.call_args_list], [('first',), ('second',)])
@@ -142,7 +198,7 @@ class CLITests(unittest.TestCase):
 
     def test_interactive_sandbox_unavailable(self) -> None:
         for error in (DockerException('Docker unavailable'), ImageNotFound('Missing image')):
-            with self.subTest(error=error), patch('sys.argv', ['sb-py-agent']), patch('builtins.input') as read:
+            with self.subTest(error=error), patch('sys.argv', ['sb-py-agent']):
                 self.agent_factory.reset_mock()
                 self.stderr.seek(0)
                 self.stderr.truncate()
@@ -151,7 +207,7 @@ class CLITests(unittest.TestCase):
                     main()
                 self.assertEqual(caught.exception.code, 1)
                 self.agent.sandbox.run_bash.assert_called_once_with("python -c 'pass'")
-                read.assert_not_called()
+                self.session.prompt.assert_not_called()
                 self.agent.new_chat.assert_not_called()
                 self.chat.run.assert_not_called()
                 self.assertEqual(self.output.getvalue(), '')
@@ -161,13 +217,13 @@ class CLITests(unittest.TestCase):
     def test_interactive_sandbox_execution_failure(self) -> None:
         success = self.agent.sandbox.run_bash.return_value
         for failure in ({'exit_code': 1}, {'timed_out': True}, {'output_limit_exceeded': True}, {'oom_killed': True}):
-            with self.subTest(failure=failure), patch('sys.argv', ['sb-py-agent']), patch('builtins.input') as read:
+            with self.subTest(failure=failure), patch('sys.argv', ['sb-py-agent']):
                 self.agent_factory.reset_mock()
                 self.agent.sandbox.run_bash.return_value = success.model_copy(update=failure)
                 with self.assertRaises(SystemExit) as caught:
                     main()
                 self.assertEqual(caught.exception.code, 1)
-                read.assert_not_called()
+                self.session.prompt.assert_not_called()
                 self.agent.new_chat.assert_not_called()
                 self.chat.run.assert_not_called()
                 self.assertIn('Sandbox check failed: Test execution failed:', self.stderr.getvalue())
@@ -175,15 +231,16 @@ class CLITests(unittest.TestCase):
 
     def test_sandbox_check_interrupt(self) -> None:
         self.agent.sandbox.run_bash.side_effect = KeyboardInterrupt
-        with patch('sys.argv', ['sb-py-agent']), patch('builtins.input') as read:
+        with patch('sys.argv', ['sb-py-agent']):
             main()
-        read.assert_not_called()
+        self.session.prompt.assert_not_called()
         self.agent.new_chat.assert_not_called()
         self.assertEqual(self.output.getvalue(), '\n')
         self.agent_factory.return_value.__exit__.assert_called_once()
 
     def test_interrupt(self) -> None:
-        with patch('sys.argv', ['sb-py-agent']), patch('builtins.input', side_effect=KeyboardInterrupt):
+        self.session.prompt.side_effect = KeyboardInterrupt
+        with patch('sys.argv', ['sb-py-agent']):
             main()
         self.agent_factory.return_value.__exit__.assert_called_once()
 
@@ -193,3 +250,53 @@ class CLITests(unittest.TestCase):
             entrypoint.assert_not_called()
             runpy.run_module('sb_py_agent', run_name='__main__')
         entrypoint.assert_called_once()
+
+
+class StdinCLITests(CLIFixture):
+
+    def test_multiline_stdin_is_one_turn_with_whitespace_preserved(self) -> None:
+        prompt = '\nHallo,\n  dies ist ein test.\t \n\n'
+        self.chat.run.return_value = 'answer'
+        for flags in ([], ['--plain', 'Translate German to English.', '--verbose']):
+            with self.subTest(flags=flags), patch('sys.stdin', StringIO(prompt)), patch('sys.argv', ['sb-py-agent', *flags]):
+                self.chat.run.reset_mock()
+                main()
+                self.chat.run.assert_called_once_with(prompt, response_format=omit)
+        self.agent.sandbox.run_bash.assert_not_called()
+        self.session.prompt.assert_not_called()
+        self.assertEqual(self.output.getvalue(), 'answer\n' * 2)
+        self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_positional_prompt_leaves_stdin_unread(self) -> None:
+        self.chat.run.return_value = 'answer'
+        for prompt in ('question', ''):
+            with self.subTest(prompt=prompt), patch('sys.stdin', StringIO('ignored\ninput\n')) as stdin:
+                self.chat.run.reset_mock()
+                with patch('sys.argv', ['sb-py-agent', prompt]):
+                    main()
+                self.chat.run.assert_called_once_with(prompt, response_format=omit)
+                self.assertEqual(stdin.tell(), 0)
+        self.session.prompt.assert_not_called()
+
+    def test_empty_stdin_is_rejected_before_startup(self) -> None:
+        for prompt in ('', ' \t\r\n'):
+            with self.subTest(prompt=prompt), patch('sys.stdin', StringIO(prompt)), patch('sys.argv', ['sb-py-agent']):
+                with self.assertRaises(SystemExit) as caught:
+                    main()
+                self.assertEqual(caught.exception.code, 2)
+        self.load.assert_not_called()
+        self.agent_factory.assert_not_called()
+        self.assertEqual(self.output.getvalue(), '')
+        self.assertIn('stdin must contain a non-empty prompt', self.stderr.getvalue())
+
+    def test_stdin_read_errors_are_reported_before_startup(self) -> None:
+        for error in (OSError('Cannot read'), UnicodeError('Cannot decode')):
+            with self.subTest(error=error), patch('sys.stdin', StringIO()) as stdin:
+                with patch.object(stdin, 'read', side_effect=error), patch('sys.argv', ['sb-py-agent']):
+                    with self.assertRaises(SystemExit) as caught:
+                        main()
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn(f"Cannot read stdin: {error}", self.stderr.getvalue())
+        self.load.assert_not_called()
+        self.agent_factory.assert_not_called()
+        self.assertEqual(self.output.getvalue(), '')
