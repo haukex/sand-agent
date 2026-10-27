@@ -104,19 +104,22 @@ class CLITests(CLIFixture):
         self.assertEqual(self.output.getvalue(), 'one\ntwo\n\n' * 2)
         self.assertEqual(self.stderr.getvalue(), '')
 
-    def test_json_object_output_is_uncolored(self) -> None:
-        self.chat.run.return_value = '{"données": [1, true, {"nested": null}]}'
+    def test_json_object_or_array_output_is_uncolored(self) -> None:
         self.addCleanup(can_colorize.cache_clear)
         can_colorize.cache_clear()
-        for prompt_args in (['question'], []):
-            with self.subTest(prompt_args=prompt_args), patch.dict('os.environ', {'FORCE_COLOR': '1'}, clear=True):
-                self.chat.run.reset_mock()
-                with patch('sys.stdin', StringIO('question')), patch('sys.argv', ['sb-py-agent', '--json', *prompt_args]):
-                    main()
-                self.chat.run.assert_called_once_with('question', response_format={
-                    'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}},
-                })
-        self.assertEqual(self.output.getvalue(), '{"données": [1, true, {"nested": null}]}\n' * 2)
+        for answer in ('{"données": [1, true, {"nested": null}]}', '[1, true, {"données": null}, ["nested"]]'):
+            for prompt_args in (['question'], []):
+                with self.subTest(answer=answer, prompt_args=prompt_args), patch.dict('os.environ', {'FORCE_COLOR': '1'}, clear=True):
+                    self.output.seek(0)
+                    self.output.truncate()
+                    self.chat.run.reset_mock()
+                    self.chat.run.return_value = answer
+                    with patch('sys.stdin', StringIO('question')), patch('sys.argv', ['sb-py-agent', '--json', *prompt_args]):
+                        main()
+                    self.chat.run.assert_called_once_with('question', response_format={
+                        'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': ['object', 'array']}},
+                    })
+                    self.assertEqual(self.output.getvalue(), answer + '\n')
 
     def test_schema_file_and_json_flag_precedence(self) -> None:
         with TemporaryDirectory() as directory:
@@ -153,14 +156,14 @@ class CLITests(CLIFixture):
         self.agent_factory.assert_not_called()
 
     def test_interactive_json_format_applies_to_every_turn(self) -> None:
-        self.chat.run.side_effect = ['{"answer":1}', '{"answer":2}']
+        self.chat.run.side_effect = ['{"answer":1}', '[2,"answer"]']
         self.session.prompt.side_effect = ['first', 'second', EOFError]
         with patch('sys.argv', ['sb-py-agent', '--json']):
             main()
         self.assertEqual([item.kwargs for item in self.chat.run.call_args_list], [{
-            'response_format': {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}}},
+            'response_format': {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': ['object', 'array']}}},
         }] * 2)
-        self.assertEqual(self.output.getvalue(), '{"answer":1}\n{"answer":2}\n\n')
+        self.assertEqual(self.output.getvalue(), '{"answer":1}\n[2,"answer"]\n\n')
 
     def test_interactive_conversation(self) -> None:
         self.chat.run.side_effect = ['one', 'two']

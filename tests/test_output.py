@@ -93,6 +93,7 @@ class OutputTests(OutputFixture):
         formats :list[tuple[ResponseFormat, bool]] = [
             ({'type': 'text'}, False), ({'type': 'json_object'}, False),
             ({'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}}}, False),
+            ({'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': ['object', 'array']}}}, False),
             ({'type': 'json_schema', 'json_schema': {
                 'name': 'answer', 'strict': True, 'schema': {
                     'type': 'object', 'properties': {'answer': {'type': 'integer'}}, 'required': ['answer'], 'additionalProperties': False,
@@ -157,6 +158,7 @@ class OutputTests(OutputFixture):
     def test_intermediate_messages_follow_print_thinking(self) -> None:
         formats :list[tuple[ResponseFormat, bool]] = [
             ({'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': 'object'}}}, False),
+            ({'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': ['object', 'array']}}}, False),
             ({'type': 'json_schema', 'json_schema': {'name': 'total', 'schema': {
                 'type': 'object', 'properties': {'total': {'type': 'integer'}}, 'required': ['total'],
             }}}, True),

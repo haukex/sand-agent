@@ -81,7 +81,7 @@ intermediate assistant text. `--verbose` enables both. `ChatSession.run()` retur
 final answer without printing it, so callers can display it once themselves.
 
 Use `--schema FILE` to load a UTF-8 JSON Schema object for the final response, or
-`--json` for an unrestricted JSON object. `--schema` implies `--json` and takes
+`--json` for an unrestricted JSON object or array. `--schema` implies `--json` and takes
 precedence when both are given. Structured responses are printed without colors.
 The format applies to every turn in interactive mode.
 
@@ -93,9 +93,10 @@ sb-py-agent --schema answer.schema.json 'Calculate the total.'
 The schema file contains the schema itself, such as
 `{"type":"object","properties":{"total":{"type":"number"}},"required":["total"]}`.
 The CLI sends `response_format: {"type":"json_schema", "json_schema":{"name":"response", "schema":...}}`;
-`--json` uses `{"type":"object"}` as the schema. It leaves `strict` unset so open
-objects and backend-specific schema support remain available. Schema enforcement
-and supported features depend on the configured model/server; see the
+`--json` uses `{"type":["object","array"]}` as the schema, allowing any object
+properties or array items. It leaves `strict` unset so open schemas and
+backend-specific schema support remain available. Schema enforcement and
+supported features depend on the configured model/server; see the
 [OpenAI Structured Outputs documentation](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=chat).
 
 ```python

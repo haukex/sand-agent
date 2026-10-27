@@ -79,7 +79,7 @@ def _schema_hint(response_format :ResponseFormatInput) -> str|None:
         schema = response_format['json_schema'].get('schema', {'type': 'object'})
     else:
         return None
-    if schema == {'type': 'object'}:
+    if schema in ({'type': 'object'}, {'type': ['object', 'array']}):
         return None
     return 'For this turn, complete the task using tools as needed for the following final-answer schema. Formatting happens afterwards:\n' + \
         json.dumps(schema, ensure_ascii=False)

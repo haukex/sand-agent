@@ -23,7 +23,7 @@ def main() -> None:
         help='Override the system prompt; disable tools, workspace instructions, and sandbox checks')
     parser.add_argument('-v', '--verbose', action='store_true', help='Show reasoning, intermediate messages, and tool calls/results on stderr')
     parser.add_argument('--schema', type=Path, metavar='FILE', help='JSON Schema file for the final response (implies --json)')
-    parser.add_argument('--json', action='store_true', dest='json_output', help='Return any JSON object, or follow --schema if supplied')
+    parser.add_argument('--json', action='store_true', dest='json_output', help='Return any JSON object or array, or follow --schema if supplied')
     parser.add_argument('prompt', nargs='?', help='Run a single turn; omit to read redirected stdin or start an interactive terminal conversation')
     args = parser.parse_args()
     if args.plain is not None and not args.plain:
@@ -39,7 +39,7 @@ def main() -> None:
             parser.error(f"Cannot read stdin: {ex}")
     response_format :ResponseFormat|Omit = omit
     if args.schema is not None or args.json_output:
-        schema :dict[str, object] = {'type': 'object'}
+        schema :dict[str, object] = {'type': ['object', 'array']}
         if args.schema is not None:
             try:
                 schema = TypeAdapter(dict[str, object]).validate_json(args.schema.expanduser().read_text(encoding='utf-8'), strict=True)
