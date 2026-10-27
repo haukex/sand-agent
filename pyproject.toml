@@ -54,6 +54,7 @@ packages = ["sb_py_agent"]
 
 [project.scripts]
 sb-py-agent = "sb_py_agent.cli:main"
+count-tokens = "sb_py_agent.tokenize_cli:main"
 
 [project.urls]
 # "Homepage" = "https://haukex.github.io/my-py-template"
