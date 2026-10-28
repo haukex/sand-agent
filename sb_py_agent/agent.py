@@ -136,8 +136,7 @@ class Agent:
                 self.sandbox.validate_stdin(args.stdin)
         except ValueError as ex:
             return ToolError(error=str(ex))
-        return SandboxResult.model_validate(self.sandbox.run_bash(args.code, args.stdin) if isinstance(args, BashArguments)
-            else self.sandbox.run_py(args.code))
+        return self.sandbox.run_bash(args.code, args.stdin) if isinstance(args, BashArguments) else self.sandbox.run_py(args.code)
 
     def close(self) -> None:
         if not self._closed:

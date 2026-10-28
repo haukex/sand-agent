@@ -10,7 +10,6 @@ from unittest.mock import patch
 from openai import OpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionMessageCustomToolCall, ChatCompletionMessageFunctionToolCall
 from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCallUnion
-from pydantic import ValidationError
 
 from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult, SandboxRunner
 from sb_py_agent.agent import ToolError
@@ -227,14 +226,6 @@ class AgentTests(AgentFixture):
         sandbox = SandboxRunner(SandboxConfig(code_limit=4))
         agent = Agent(AgentConfig(), client=self.client, sandbox=sandbox)
         self.assertEqual(agent.dispatch(tool_call('12345')), ToolError(error='Code exceeds the size limit in UTF-8 bytes'))
-
-    def test_injected_sandbox_result_is_validated(self) -> None:
-        self.run_tool.return_value = RESULT.model_dump()
-        self.assertEqual(self.agent.dispatch(tool_call()), RESULT)
-        for result in ({**RESULT.model_dump(), 'extra': 'unexpected'}, {**RESULT.model_dump(), 'timed_out': 'false'}, {'output': '42\n'}):
-            with self.subTest(result=result), self.assertRaises(ValidationError):
-                self.run_tool.return_value = result
-                self.agent.dispatch(tool_call())
 
 
 class WorkspaceInstructionTests(AgentFixture):

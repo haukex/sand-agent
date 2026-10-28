@@ -79,9 +79,9 @@ sb-py-agent --verbose --config config.json5 'List the files in /work.'
 ```
 
 Diagnostics go to stderr; the final answer goes to stdout. Reasoning is shown
-only when the server supplies `reasoning_content` in streaming responses, as in
-the LM Studio example; models/backends that omit it still work. Tool calls are
-displayed in full before execution, after their streamed arguments are assembled.
+only when the server supplies `reasoning_content` in streaming responses.
+Models/backends that omit it still work. Tool calls are displayed in full before
+execution, after their streamed arguments are assembled.
 To enable either output independently or persist the preference, set the top-level
 `print_thinking` and/or `print_tool_calls` options in `config.json5` (both default
 to `false`). `print_thinking` also displays injected schema/formatting prompts and
