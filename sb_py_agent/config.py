@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import json5
+from openai.types.shared import ReasoningEffort
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr
 
 
@@ -17,6 +18,7 @@ class LLMConfig(ConfigModel):
     api_key :SecretStr = SecretStr('local')
     api_key_env :str|None = Field(default=None, min_length=1)
     model :str = Field(default='gemma-4-26b-a4b', min_length=1)
+    reasoning_effort :ReasoningEffort = None
     timeout :float = Field(default=120.0, gt=0, allow_inf_nan=False)
     max_retries :int = Field(default=0, ge=0)
 

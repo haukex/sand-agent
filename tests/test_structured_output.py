@@ -1,4 +1,5 @@
 import json
+from itertools import product
 from typing import assert_type
 from unittest.mock import patch
 
@@ -8,7 +9,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.completion_create_params import ResponseFormat
 from pydantic import BaseModel
 
-from sb_py_agent import Agent, AgentConfig, AgentError
+from sb_py_agent import Agent, AgentConfig, AgentError, LLMConfig
 from sb_py_agent.agent import PYTHON_TOOL
 from .test_agent import RESULT, completion, tool_call
 from .test_output import OutputFixture, stream_response
@@ -36,6 +37,29 @@ class PydanticOutputTests(OutputFixture):
                 self.responses.append(stream_response(delta, finish_reason=choice.finish_reason))
             else:
                 self.responses.append(httpx2.Response(200, json=response.model_dump()))
+
+    def test_reasoning_effort_is_sent_on_every_request(self) -> None:
+        formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (omit, {'type': 'json_object'}, Total)
+        for thinking, no_tools, effort in product((False, True), (False, True), (None, 'none', 'high')):
+            for response_format in formats:
+                with self.subTest(print_thinking=thinking, no_tools=no_tools, effort=effort, response_format=response_format):
+                    self.requests.clear()
+                    if not no_tools:
+                        self.queue(thinking, completion(calls=[tool_call()]))
+                        if not isinstance(response_format, Omit):
+                            self.queue(thinking, completion('The total is 42.'))
+                    self.queue(thinking, completion('{"total":42}'))
+                    agent = Agent(AgentConfig(llm=LLMConfig.model_validate({'reasoning_effort': effort}),
+                        no_tools=no_tools, print_thinking=thinking), client=self.client, sandbox=self.agent.sandbox)
+                    self.assertEqual(agent.ask('Calculate a total', response_format=response_format),
+                        Total(total=42) if isinstance(response_format, type) else '{"total":42}')
+                    self.assertEqual(len(self.requests), 1 if no_tools else 2 if isinstance(response_format, Omit) else 3)
+                    for request in self.requests:
+                        sent = json.loads(request.content)
+                        if effort is None:
+                            self.assertNotIn('reasoning_effort', sent)
+                        else:
+                            self.assertEqual(sent['reasoning_effort'], effort)
 
     def test_no_tools_returns_each_format_in_one_request(self) -> None:
         formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (

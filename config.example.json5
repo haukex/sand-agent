@@ -3,6 +3,8 @@
   llm: {
     base_url: 'http://localhost:8000/v1',
     model: 'gemma-4-26b-a4b',
+    // null omits reasoning_effort; supported levels depend on the model/server. --reasoning overrides this value.
+    reasoning_effort: null,
     api_key: 'local',
     // Set to an environment variable name (e.g. 'OPENAI_API_KEY') from which to read the key instead of api_key.
     api_key_env: null,

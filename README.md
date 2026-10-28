@@ -60,6 +60,14 @@ sb-py-agent --plain 'You are a concise translator.'
 
 `--plain` can be combined with `--verbose`, `--json`, or `--schema`.
 
+Use `--reasoning=high` to set the API's `reasoning_effort` for every model request,
+including tool calls and structured-output formatting. It overrides
+`llm.reasoning_effort` in the configuration file; Python callers can use
+`LLMConfig(reasoning_effort='high')`. Accepted values are `none`, `minimal`, `low`,
+`medium`, `high`, `xhigh`, and `max`, with support depending on the model/server.
+The default is `null` (`None` in Python), which omits the API parameter and leaves
+the server default in effect. The string `none` is sent explicitly.
+
 Terminal output uses `termcolor` to distinguish prompts, answers, reasoning, and
 tool diagnostics. Set `NO_COLOR=1` to disable colors or `FORCE_COLOR=1` to force them.
 

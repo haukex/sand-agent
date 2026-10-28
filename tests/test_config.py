@@ -27,6 +27,12 @@ class ConfigTests(unittest.TestCase):
         config = AgentConfig.from_file(path)
         self.assertEqual(config, AgentConfig())
 
+    def test_reasoning_effort(self) -> None:
+        self.assertIsNone(LLMConfig().reasoning_effort)
+        for effort in (None, 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+            with self.subTest(effort=effort):
+                self.assertEqual(LLMConfig.model_validate({'reasoning_effort': effort}).reasoning_effort, effort)
+
     def test_json5_and_paths(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json5'
@@ -59,6 +65,8 @@ class ConfigTests(unittest.TestCase):
             {'system_prompt': ''}, {'llm': {'timeout': float('inf')}}, {'llm': {'timeout': float('nan')}},
             {'llm': {'base_url': 'file:///tmp/foo'}}, {'llm': {'base_url': 'not a URL'}}, {'llm': {'max_retries': -1}},
             {'llm': {'timeout': 0}}, {'llm': {'model': ''}}, {'llm': {'model': 4}}, {'llm': {'api_key_env': ''}},
+            {'llm': {'reasoning_effort': ''}}, {'llm': {'reasoning_effort': 'auto'}}, {'llm': {'reasoning_effort': 'HIGH'}},
+            {'llm': {'reasoning_effort': 1}}, {'llm': {'reasoning_effort': True}},
             {'llm': {'typo': 3}}, {'sandbox': {'typo': 3}}, {'sandbox': {'runtime': ''}}, {'sandbox': {'image': ''}},
             {'sandbox': {'workdir': 123}}, {'sandbox': {'output_limit': '100'}}, {'sandbox': {'code_limit': True}},
             {'sandbox': {'time_limit': float('nan')}}, {'sandbox': {'docker_timeout': 0}}, {'sandbox': {'memory_limit': 0}},

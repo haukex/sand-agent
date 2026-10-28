@@ -210,20 +210,24 @@ class ChatSession:
         no_tools = formatting or self.client.config.no_tools
         tools = omit if no_tools else [STRICT_PYTHON_TOOL, STRICT_BASH_TOOL] if isinstance(response_format, type) else [PYTHON_TOOL, BASH_TOOL]
         include_format = no_tools or (isinstance(response_format, dict) and response_format['type'] == 'text')
+        reasoning_effort = self.client.config.llm.reasoning_effort or omit
         reasoning_seen = False
         try:
             if not self.client.config.print_thinking:
                 if isinstance(response_format, type):
                     return self.client.client.chat.completions.parse(
                         model=self.client.config.llm.model, messages=messages, tools=tools,
+                        reasoning_effort=reasoning_effort,
                         response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
                     )
                 return self.client.client.chat.completions.create(
                     model=self.client.config.llm.model, messages=messages, tools=tools,
+                    reasoning_effort=reasoning_effort,
                     response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
                 )
             with self.client.client.chat.completions.stream(
                 model=self.client.config.llm.model, messages=messages, tools=tools,
+                reasoning_effort=reasoning_effort,
                 response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
             ) as stream:
                 for event in stream:

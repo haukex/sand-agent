@@ -13,7 +13,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from termcolor import can_colorize
 
-from sb_py_agent import AgentConfig, SandboxResult
+from sb_py_agent import AgentConfig, LLMConfig, SandboxResult
 from sb_py_agent.cli import main
 
 # spell: ignore firt
@@ -59,6 +59,34 @@ class CLITests(CLIFixture):
                 self.assertEqual(config.llm, self.load.return_value.llm)
         self.assertFalse(self.load.return_value.print_thinking)
         self.assertFalse(self.load.return_value.print_tool_calls)
+
+    def test_reasoning_overrides_configuration(self) -> None:
+        self.load.return_value = AgentConfig(llm=LLMConfig(model='test-model', reasoning_effort='low'))
+        self.chat.run.return_value = 'answer'
+        for effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+            for flags in ([], ['--plain', 'Custom prompt', '--verbose', '--json']):
+                with self.subTest(effort=effort, flags=flags), patch('sys.argv', ['sb-py-agent', f"--reasoning={effort}", *flags, 'question']):
+                    main()
+                    config = self.agent_factory.call_args.args[0]
+                    self.assertEqual(config.llm, self.load.return_value.llm.model_copy(update={'reasoning_effort': effort}))
+                    self.assertEqual(config.sandbox, self.load.return_value.sandbox)
+        self.assertEqual(self.load.return_value.llm.reasoning_effort, 'low')
+
+    def test_reasoning_configuration_is_preserved_without_override(self) -> None:
+        self.load.return_value = AgentConfig(llm=LLMConfig(reasoning_effort='high'))
+        self.chat.run.return_value = 'answer'
+        with patch('sys.argv', ['sb-py-agent', 'question']):
+            main()
+        self.agent_factory.assert_called_once_with(self.load.return_value)
+
+    def test_reasoning_rejects_invalid_values(self) -> None:
+        for values in ([], [''], ['auto'], ['HIGH'], ['null']):
+            with self.subTest(values=values), patch('sys.argv', ['sb-py-agent', '--reasoning', *values]):
+                with self.assertRaises(SystemExit) as caught:
+                    main()
+                self.assertEqual(caught.exception.code, 2)
+        self.load.assert_not_called()
+        self.agent_factory.assert_not_called()
 
     def test_plain_overrides_configuration_and_combines_with_verbose(self) -> None:
         self.chat.run.return_value = 'answer'

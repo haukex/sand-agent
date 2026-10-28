@@ -19,6 +19,8 @@ from .config import AgentConfig
 def main() -> None:
     parser = argparse.ArgumentParser(description='Chat with an LLM that can execute sandboxed Python and Bash.')
     parser.add_argument('--config', default='config.json5', help='JSON5 configuration file (default: config.json5)')
+    parser.add_argument('--reasoning', choices=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+        help='Override llm.reasoning_effort (support depends on the model/server)')
     parser.add_argument('--plain', metavar='SYSTEM_PROMPT',
         help='Override the system prompt; disable tools, workspace instructions, and sandbox checks')
     parser.add_argument('-v', '--verbose', action='store_true', help='Show reasoning, intermediate messages, and tool calls/results on stderr')
@@ -47,6 +49,8 @@ def main() -> None:
                 parser.error(f"Cannot load schema: {ex}")
         response_format = {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': schema}}
     config = AgentConfig.from_file(args.config)
+    if args.reasoning is not None:
+        config = config.model_copy(update={'llm': config.llm.model_copy(update={'reasoning_effort': args.reasoning})})
     if args.plain is not None:
         config = config.model_copy(update={'no_tools': True, 'system_prompt': args.plain})
     if args.verbose:
