@@ -17,9 +17,9 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(first.no_tools)
         self.assertFalse(first.print_intermediate)
         # Pylint infers Pydantic's FieldInfo instead of the nested model produced by its default factory.
-        self.assertEqual(first.llm.model, 'gemma-4-26b-a4b')  # pylint: disable=no-member
+        self.assertEqual(first.llm.model, 'gemma-4-26b-a4b')
         # Pylint infers Pydantic's FieldInfo instead of the nested model produced by its default factory.
-        self.assertEqual(first.sandbox.workdir, Path.home() / 'llm-work')  # pylint: disable=no-member
+        self.assertEqual(first.sandbox.workdir, Path.home() / 'llm-work')
         with self.assertRaises(ValidationError):
             first.max_steps = 2
 
@@ -89,6 +89,6 @@ class ConfigTests(unittest.TestCase):
     def test_construct_nested_configuration(self) -> None:
         config = AgentConfig(llm=LLMConfig(model='test-model'), sandbox=SandboxConfig(workdir=Path('/tmp/example')))
         # Pylint infers Pydantic's FieldInfo instead of the supplied nested model.
-        self.assertEqual(config.llm.model, 'test-model')  # pylint: disable=no-member
+        self.assertEqual(config.llm.model, 'test-model')
         # Pylint infers Pydantic's FieldInfo instead of the supplied nested model.
-        self.assertEqual(config.sandbox.workdir, Path('/tmp/example'))  # pylint: disable=no-member
+        self.assertEqual(config.sandbox.workdir, Path('/tmp/example'))
