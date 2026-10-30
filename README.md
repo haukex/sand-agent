@@ -68,30 +68,52 @@ including tool calls and structured-output formatting. It overrides
 The default is `null` (`None` in Python), which omits the API parameter and leaves
 the server default in effect. The string `none` is sent explicitly.
 
-Terminal output uses `termcolor` to distinguish prompts, answers, reasoning, and
-tool diagnostics. Set `NO_COLOR=1` to disable colors or `FORCE_COLOR=1` to force them.
-
-Add `-v` / `--verbose` to stream reasoning and display intermediate prompts and
-responses, tool names, code, Bash stdin, and tool results as the agent works:
+Add `-v` / `--verbose` to stream reasoning and assistant text and display injected
+prompts, tool names, code, Bash stdin, and tool results as the agent works:
 
 ```sh
 sb-py-agent --verbose --config config.json5 'List the files in /work.'
 ```
 
-Diagnostics go to stderr; the final answer goes to stdout. Reasoning is shown
-only when the server supplies `reasoning_content` in streaming responses.
-Models/backends that omit it still work. Tool calls are displayed in full before
-execution, after their streamed arguments are assembled.
-To enable either output independently or persist the preference, set the top-level
-`print_thinking` and/or `print_tool_calls` options in `config.json5` (both default
-to `false`). `print_thinking` also displays injected schema/formatting prompts and
-intermediate assistant text. `--verbose` enables both. `ChatSession.run()` returns the
-final answer without printing it, so callers can display it once themselves.
+The transcript goes to stderr, including injected prompts, text accompanying tool
+calls, draft answers, and final responses. Reasoning is shown when the server supplies
+`reasoning_content`; backends that omit it still work. Tool calls are displayed
+in full before execution, after their streamed arguments are assembled.
+To persist the preference, set the top-level `print_intermediate` option in
+`config.json5` (default `false`). It enables the streamed reasoning/assistant
+transcript, injected prompts, and tool calls/results. Python callers can use
+`AgentConfig(print_intermediate=True)`. `--verbose` enables it for a single invocation.
+Streaming uses the OpenAI-compatible `delta.content`, `delta.refusal`,
+and optional `delta.reasoning_content` fields, including with Gemma 4 26B-A4B
+on llama.cpp behind LiteLLM.
+
+For each model response, the agent accumulates the streamed response text and
+compares it exactly with the completed message. A mismatch prints `CORRECTION`
+followed by the completed text, on stderr. If no response text was streamed, the
+completed text is printed when it arrives. Servers that return
+ordinary JSON instead of a stream are handled from the same HTTP response, without
+an additional model request. A server that rejects streaming requests still reports
+its API error. The SDK normally assembles its completed message from the stream,
+so this comparison is against that object, rather than an independent second answer.
+
+The CLI prints the complete returned answer to stdout.
+When `print_intermediate` is enabled and stdout and stderr share a terminal, the CLI
+suppresses that final echo because the answer is already visible on stderr. This
+applies to single commands and interactive conversations. Redirected stdout always
+receives the complete answer, even while the transcript streams to stderr:
+
+```sh
+sb-py-agent --verbose 'Explain the calculation.' > answer.txt
+```
+
+`ChatSession.run()` and `Agent.ask()` always return their final string or parsed
+Pydantic instance. They never write to stdout; `print_intermediate=True` also displays
+the response on stderr. Streamed text may be visible before validation finishes,
+and partial output remains visible if a turn fails or is interrupted.
 
 Use `--schema FILE` to load a UTF-8 JSON Schema object for the final response, or
 `--json` for an unrestricted JSON object or array. `--schema` implies `--json` and takes
-precedence when both are given. Structured responses are printed without colors.
-The format applies to every turn in interactive mode.
+precedence when both are given. The format applies to every turn in interactive mode.
 
 ```sh
 sb-py-agent --json 'List the workspace files as JSON.'

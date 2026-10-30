@@ -45,7 +45,8 @@
         "runsc",
         "tmpfs",
         "trixie",
-        "venv"
+        "venv",
+        "xhigh"
     ],
     "cSpell.words": [
         "Sandboxed",

@@ -21,6 +21,7 @@ from sb_py_agent.cli import main
 class CLIFixture(unittest.TestCase):
 
     def setUp(self) -> None:
+        self.enterContext(patch.dict('os.environ', {'NO_COLOR': '1'}))
         self.output = self.enterContext(redirect_stdout(StringIO()))
         self.stderr = self.enterContext(redirect_stderr(StringIO()))
         self.enterContext(patch('sb_py_agent.cli.sys.stdin.isatty', return_value=True))
@@ -32,6 +33,7 @@ class CLIFixture(unittest.TestCase):
             output='', exit_code=0, timed_out=False, output_limit_exceeded=False, oom_killed=False,
         )
         self.chat = self.agent.new_chat.return_value
+        self.chat.messages = [{'role': 'assistant', 'content': 'answer'}]
 
 
 class CLITests(CLIFixture):
@@ -48,17 +50,15 @@ class CLITests(CLIFixture):
         self.assertEqual(self.stderr.getvalue(), '')
         self.agent_factory.return_value.__exit__.assert_called_once()
 
-    def test_verbose_enables_both_diagnostics(self) -> None:
+    def test_verbose_enables_intermediate_output(self) -> None:
         self.chat.run.return_value = 'answer'
         for flag in ('-v', '--verbose'):
             with self.subTest(flag=flag), patch('sys.argv', ['sb-py-agent', flag, 'question']):
                 main()
                 config = self.agent_factory.call_args.args[0]
-                self.assertTrue(config.print_thinking)
-                self.assertTrue(config.print_tool_calls)
+                self.assertTrue(config.print_intermediate)
                 self.assertEqual(config.llm, self.load.return_value.llm)
-        self.assertFalse(self.load.return_value.print_thinking)
-        self.assertFalse(self.load.return_value.print_tool_calls)
+        self.assertFalse(self.load.return_value.print_intermediate)
 
     def test_reasoning_overrides_configuration(self) -> None:
         self.load.return_value = AgentConfig(llm=LLMConfig(model='test-model', reasoning_effort='low'))
@@ -96,8 +96,7 @@ class CLITests(CLIFixture):
         config = self.agent_factory.call_args.args[0]
         self.assertTrue(config.no_tools)
         self.assertEqual(config.system_prompt, 'Translate données.')
-        self.assertTrue(config.print_thinking)
-        self.assertTrue(config.print_tool_calls)
+        self.assertTrue(config.print_intermediate)
         self.assertEqual(config.llm, self.load.return_value.llm)
         self.assertEqual(config.sandbox, self.load.return_value.sandbox)
         self.assertFalse(self.load.return_value.no_tools)
@@ -132,7 +131,7 @@ class CLITests(CLIFixture):
         self.assertEqual(self.output.getvalue(), 'one\ntwo\n\n' * 2)
         self.assertEqual(self.stderr.getvalue(), '')
 
-    def test_json_object_or_array_output_is_uncolored(self) -> None:
+    def test_redirected_json_output_is_uncolored_even_with_force_color(self) -> None:
         self.addCleanup(can_colorize.cache_clear)
         can_colorize.cache_clear()
         for answer in ('{"données": [1, true, {"nested": null}]}', '[1, true, {"données": null}, ["nested"]]'):
@@ -281,6 +280,57 @@ class CLITests(CLIFixture):
             entrypoint.assert_not_called()
             runpy.run_module('sb_py_agent', run_name='__main__')
         entrypoint.assert_called_once()
+
+
+class TerminalOutputTests(CLIFixture):
+
+    def test_only_a_shared_terminal_suppresses_the_verbose_echo(self) -> None:
+        self.chat.run.return_value = 'answer'
+        for prompt_args in (['question'], []):
+            for intermediate, stdout_tty, stderr_tty, same_terminal in (
+                (False, True, True, True), (True, True, True, True), (True, True, True, False),
+                (True, False, True, True), (True, True, False, True), (True, False, False, True),
+            ):
+                with self.subTest(prompt_args=prompt_args, intermediate=intermediate, stdout_tty=stdout_tty,
+                        stderr_tty=stderr_tty, same_terminal=same_terminal):
+                    self.output.seek(0)
+                    self.output.truncate()
+                    self.load.return_value = AgentConfig(print_intermediate=intermediate)
+                    self.session.prompt.side_effect = ['question', EOFError]
+                    with (
+                        patch.object(self.output, 'isatty', return_value=stdout_tty),
+                        patch.object(self.stderr, 'isatty', return_value=stderr_tty),
+                        patch.object(self.output, 'fileno', return_value=10),
+                        patch.object(self.stderr, 'fileno', return_value=11),
+                        patch('sb_py_agent.cli.os.path.samefile', return_value=same_terminal) as samefile,
+                        patch('sys.argv', ['sb-py-agent', *prompt_args]),
+                    ):
+                        main()
+                    expected = '' if intermediate and stdout_tty and stderr_tty and same_terminal else 'answer\n'
+                    self.assertEqual(self.output.getvalue(), expected + ('' if prompt_args else '\n'))
+                    if intermediate and stdout_tty and stderr_tty:
+                        samefile.assert_called_once_with(10, 11)
+                    else:
+                        samefile.assert_not_called()
+
+    def test_unavailable_terminal_identity_preserves_stdout(self) -> None:
+        self.chat.run.return_value = 'answer'
+        self.load.return_value = AgentConfig(print_intermediate=True)
+        for error in (OSError('unavailable'), ValueError('closed')):
+            for target in ('fileno', 'samefile'):
+                with self.subTest(error=error, target=target):
+                    self.output.seek(0)
+                    self.output.truncate()
+                    with (
+                        patch.object(self.output, 'isatty', return_value=True),
+                        patch.object(self.stderr, 'isatty', return_value=True),
+                        patch.object(self.output, 'fileno', side_effect=error if target == 'fileno' else None, return_value=10),
+                        patch.object(self.stderr, 'fileno', return_value=11),
+                        patch('sb_py_agent.cli.os.path.samefile', side_effect=error if target == 'samefile' else None),
+                        patch('sys.argv', ['sb-py-agent', 'question']),
+                    ):
+                        main()
+                    self.assertEqual(self.output.getvalue(), 'answer\n')
 
 
 class StdinCLITests(CLIFixture):

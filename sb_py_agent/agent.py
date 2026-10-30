@@ -9,14 +9,16 @@ from types import TracebackType
 from typing import Self, overload
 
 from openai import ContentFilterFinishReasonError, LengthFinishReasonError, Omit, OpenAI, omit, pydantic_function_tool
+from openai.lib._parsing import parse_chat_completion, type_to_response_format_param
+from openai.lib.streaming.chat import ChatCompletionStream
 from openai.types.chat import (
-    ChatCompletion, ChatCompletionAssistantMessageParam, ChatCompletionMessageFunctionToolCall,
+    ChatCompletion, ChatCompletionAssistantMessageParam, ChatCompletionMessage, ChatCompletionMessageFunctionToolCall,
     ChatCompletionMessageParam, ChatCompletionToolParam, ChatCompletionUserMessageParam,
 )
 from openai.types.chat.completion_create_params import ResponseFormat
 from pydantic import BaseModel, ConfigDict, ValidationError
-from termcolor import cprint
 
+from ._output import cprint
 from .config import AgentConfig
 from .sandbox_runner import SandboxResult, SandboxRunner
 
@@ -83,6 +85,59 @@ def _schema_hint(response_format :ResponseFormatInput) -> str|None:
         return None
     return 'For this turn, complete the task using tools as needed for the following final-answer schema. Formatting happens afterwards:\n' + \
         json.dumps(schema, ensure_ascii=False)
+
+
+class _CompletionOutput:
+    """Display a completion on stderr, retaining response deltas for an exact comparison."""
+
+    def __init__(self) -> None:
+        self._parts :list[str] = []
+        self._section :str|None = None
+        self._line_open = False
+
+    def end_line(self) -> None:
+        if self._line_open:
+            print(file=sys.stderr, flush=True)
+            self._line_open = False
+
+    def write(self, text :object, *, reasoning :bool = False, refusal :bool = False) -> None:
+        if not isinstance(text, str) or not text:
+            return
+        section = 'Reasoning' if reasoning else 'Assistant'
+        # termcolor names standard ANSI white 'light_grey'; its 'white' is bright white.
+        color = 'light_grey' if reasoning else 'light_green'
+        if self._section != section:
+            self.end_line()
+            cprint(f"### {section}", color, attrs=['bold'])
+            self._section = section
+        cprint(text, 'red' if refusal else color, end='')
+        self._line_open = not text.endswith('\n')
+        if not reasoning:
+            self._parts.append(text)
+
+    def finish(self, message :ChatCompletionMessage) -> None:
+        text = message.content or message.refusal or ''
+        self.end_line()
+        if not self._parts:
+            # A backend can supply the completed text without any response deltas.
+            self.write(text, refusal=bool(message.refusal))
+            self.end_line()
+        elif ''.join(self._parts) != text:
+            cprint('CORRECTION', 'light_red')
+            cprint(text, 'red' if message.refusal else 'light_yellow', end='' if text.endswith('\n') else '\n')
+
+
+def _print_tool_result(call_id :str, result :SandboxResult|ToolError) -> None:
+    cprint(f"### Tool result: {call_id}", 'cyan', attrs=['bold'])
+    if isinstance(result, ToolError):
+        cprint(result.model_dump_json(), 'light_yellow')
+    elif result.output:
+        cprint(result.output,
+            'red' if result.exit_code or result.timed_out or result.output_limit_exceeded or result.oom_killed else 'cyan',
+            end='' if result.output.endswith('\n') else '\n')
+    for field, value in result.model_dump(exclude={'output', 'error'}).items():
+        if value:
+            cprint(f"{field}: {value}", 'red')
 
 
 class Agent:
@@ -198,11 +253,9 @@ class ChatSession:
         for message in new_messages:
             messages.append(message)
             content = message.get('content')
-            if self.client.config.print_thinking and isinstance(content, str) and content:
-                is_prompt = message['role'] == 'user'
-                cprint('### Prompt' if is_prompt else '### Assistant', 'cyan' if is_prompt else 'green',
-                    attrs=['bold'], file=sys.stderr, flush=True)
-                cprint(content, 'cyan' if is_prompt else 'green', end='' if content.endswith('\n') else '\n', file=sys.stderr, flush=True)
+            if self.client.config.print_intermediate and message['role'] == 'user' and isinstance(content, str) and content:
+                cprint('### Prompt', 'cyan', attrs=['bold'])
+                cprint(content, 'cyan', end='' if content.endswith('\n') else '\n')
 
     def _complete(self, messages :list[ChatCompletionMessageParam], response_format :ResponseFormatInput,
             *, formatting :bool = False) -> ChatCompletion:
@@ -210,9 +263,8 @@ class ChatSession:
         tools = omit if no_tools else [STRICT_PYTHON_TOOL, STRICT_BASH_TOOL] if isinstance(response_format, type) else [PYTHON_TOOL, BASH_TOOL]
         include_format = no_tools or (isinstance(response_format, dict) and response_format['type'] == 'text')
         reasoning_effort = self.client.config.llm.reasoning_effort or omit
-        reasoning_seen = False
         try:
-            if not self.client.config.print_thinking:
+            if not self.client.config.print_intermediate:
                 if isinstance(response_format, type):
                     return self.client.client.chat.completions.parse(
                         model=self.client.config.llm.model, messages=messages, tools=tools,
@@ -224,30 +276,45 @@ class ChatSession:
                     reasoning_effort=reasoning_effort,
                     response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
                 )
-            with self.client.client.chat.completions.stream(
-                model=self.client.config.llm.model, messages=messages, tools=tools,
-                reasoning_effort=reasoning_effort,
-                response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
-            ) as stream:
-                for event in stream:
-                    if event.type == 'chunk':
-                        for choice in event.chunk.choices:
-                            # Some compatible servers expose this extension; it is absent on other backends.
-                            reasoning = getattr(choice.delta, 'reasoning_content', None)
-                            if isinstance(reasoning, str) and reasoning:
-                                if not reasoning_seen:
-                                    cprint('### Reasoning', 'dark_grey', attrs=['bold'], file=sys.stderr, flush=True)
-                                    reasoning_seen = True
-                                cprint(reasoning, 'dark_grey', end='', file=sys.stderr, flush=True)
-                return stream.get_final_completion()
+            output = _CompletionOutput()
+            try:
+                with self.client.client.chat.completions.create(
+                    model=self.client.config.llm.model, messages=messages, tools=tools,
+                    reasoning_effort=reasoning_effort, stream=True,
+                    response_format=type_to_response_format_param(response_format) if include_format else omit,
+                    tool_choice='none' if no_tools else omit,
+                ) as raw_stream:
+                    if raw_stream.response.headers.get('content-type', '').split(';')[0].strip().lower() == 'application/json':
+                        # Some compatible servers ignore stream=True. Parse the same response, without issuing another request.
+                        response = parse_chat_completion(
+                            chat_completion=ChatCompletion.model_validate_json(raw_stream.response.read()),
+                            response_format=response_format if include_format else omit, input_tools=tools,
+                        )
+                        if len(response.choices) == 1:
+                            output.write(getattr(response.choices[0].message, 'reasoning_content', None), reasoning=True)
+                    else:
+                        stream = ChatCompletionStream(
+                            raw_stream=raw_stream, response_format=response_format if include_format else omit, input_tools=tools,
+                        )
+                        for event in stream:
+                            if event.type == 'chunk':
+                                for choice in event.chunk.choices:
+                                    if not choice.index:
+                                        # This extension is used by llama.cpp/LiteLLM and is absent on other backends.
+                                        output.write(getattr(choice.delta, 'reasoning_content', None), reasoning=True)
+                                        output.write(choice.delta.content)
+                                        output.write(choice.delta.refusal, refusal=True)
+                        response = stream.get_final_completion()
+                    if len(response.choices) == 1:
+                        output.finish(response.choices[0].message)
+                    return response
+            finally:
+                # End the streamed line even when the request fails or is interrupted.
+                output.end_line()
         except LengthFinishReasonError as ex:
             raise AgentError('Incomplete completion: length') from ex
         except ContentFilterFinishReasonError as ex:
             raise AgentError('Incomplete completion: content_filter') from ex
-        finally:
-            # End the streamed line even when the request fails or is interrupted.
-            if reasoning_seen:
-                print(file=sys.stderr, flush=True)
 
     @overload
     def run[ResponseT :BaseModel](self, prompt :str, *, response_format :type[ResponseT]) -> ResponseT: ...
@@ -330,25 +397,19 @@ class ChatSession:
             self._append_intermediate(messages, assistant)
             for call in calls:
                 calls_used += 1
-                if self.client.config.print_tool_calls:
-                    cprint(f"### Tool call: {call.function.name} ({call.id})", 'yellow', attrs=['bold'], file=sys.stderr, flush=True)
+                if self.client.config.print_intermediate:
+                    cprint(f"### Tool call: {call.function.name} ({call.id})", 'light_magenta', attrs=['bold'])
                     try:
                         args = (BashArguments if call.function.name == 'bash' else PythonArguments).model_validate_json(call.function.arguments)
                     except ValidationError:
                         args = None
-                    cprint(args.code if args is not None else call.function.arguments, 'cyan', file=sys.stderr, flush=True)
+                    cprint(args.code if args is not None else call.function.arguments, 'light_magenta')
                     if isinstance(args, BashArguments) and args.stdin:
-                        cprint(f"### Stdin\n{args.stdin}", 'cyan', file=sys.stderr, flush=True)
+                        cprint('### Stdin', 'light_magenta', attrs=['bold'])
+                        cprint(args.stdin, 'light_magenta')
                 result = self.client.dispatch(call)
-                if self.client.config.print_tool_calls:
-                    cprint(f"### Tool result: {call.id}", 'magenta', file=sys.stderr, flush=True)
-                    if isinstance(result, ToolError):
-                        cprint(result.model_dump_json(), 'magenta', file=sys.stderr, flush=True)
-                    elif result.output:
-                        cprint(result.output, 'magenta', end='' if result.output.endswith('\n') else '\n', file=sys.stderr, flush=True)
-                    for field, value in result.model_dump(exclude={'output', 'error'}).items():
-                        if value:
-                            cprint(f"{field}: {value}", 'red', file=sys.stderr, flush=True)
+                if self.client.config.print_intermediate:
+                    _print_tool_result(call.id, result)
                 messages.append({
                     'role': 'tool', 'tool_call_id': call.id,
                     'content': result.model_dump_json(),

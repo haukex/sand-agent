@@ -44,8 +44,8 @@ class AgentConfig(ConfigModel):
     max_steps :int = Field(default=12, gt=0)
     max_tool_calls :int = Field(default=12, gt=0)
     no_tools :bool = False
-    print_thinking :bool = False
-    print_tool_calls :bool = False
+    # Stream reasoning and all response text to stderr; include injected prompts and tool calls/results.
+    print_intermediate :bool = False
     system_prompt :str = Field(default=(
         # Role
         'You are a resourceful technical assistant working in a sandboxed Python and Bash environment. '
