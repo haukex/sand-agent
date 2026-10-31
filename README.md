@@ -4,12 +4,14 @@ Sandboxed Python AI Agent
 This repository is largely AI-generated.
 
 A synchronous tool-calling agent for an OpenAI-compatible Chat Completions server.
-Python and Bash code run in a new restricted Docker container for every tool call.
-Files in the configured workspace persist; interpreter and shell state do not.
+The default Python and Bash tools run code in a new restricted Docker container
+for each call. Files in the configured workspace persist; interpreter and shell
+state do not. Application function tools run as synchronous Python callbacks.
 
-Requires Python 3.14+, Linux or WSL, and an LLM server. Tool execution requires a
-reachable Docker daemon and a model/server with function calling support. Run the
-harness as a non-root user with Docker access when using tools. The workspace
+Requires Python 3.14+, Linux or WSL, and an LLM server. Tools require a model/server
+with function calling support. The default sandbox tools also require a reachable
+Docker daemon. Run the harness as a non-root user with Docker access when using
+the default tools. The workspace
 must exist and be writable by that user's UID/GID inside the container. With a
 remote daemon, the bind-mount path must exist on the daemon's
 host as well. The daemon must support memory, swap, PID, and CPU limits; the runner
@@ -174,12 +176,65 @@ on a chat must not overlap. Configuration can also be constructed directly with
 owned by its caller; a client constructed by `Agent` is closed by its context
 manager or `close()`.
 
-Set `AgentConfig(no_tools=True, system_prompt='...')` to disable tools in Python.
-The `no_tools` option defaults to `False` and can also be set in JSON5. It suppresses
-workspace instructions and the CLI's sandbox check, and unexpected model tool calls
-raise `AgentError` before execution. Tool availability and prompt selection are
-independent: `no_tools` leaves the configured system prompt intact, and
-`new_chat(system_prompt='...')` overrides that prompt for an individual chat.
+Set `AgentConfig(no_default_tools=True)` to disable the default Python and Bash
+tools, workspace instructions, and the CLI's sandbox check. The option defaults to
+`False` and can also be set in JSON5. Explicitly supplied application tools remain
+available. When no tools are registered, unexpected model tool calls raise
+`AgentError` before execution. Tool availability and prompt selection are
+independent: `no_default_tools` leaves the configured system prompt intact, and
+`new_chat(system_prompt='...')` overrides that prompt for an individual chat. Supply
+a suitable system prompt for custom-only or tool-free conversations; the default
+prompt describes the sandboxed Python and Bash environment.
+
+Pass `tools` to `Agent` to register application function tools. Each `FunctionTool`
+has a name, description, Pydantic argument model, and synchronous handler. The
+handler receives a validated instance of the argument model and returns a string
+or Pydantic model. Strings become tool-message content directly; models are
+serialized as JSON. Return `ToolError(error='...')` for a recoverable error the
+model can act on. Argument validation follows the supplied model's configuration;
+use `ConfigDict(extra='forbid', strict=True)` to reject extra arguments and coercions.
+
+```python
+from pydantic import BaseModel, ConfigDict
+from sb_py_agent import Agent, AgentConfig, FunctionTool, ToolError
+
+class LookupArgs(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+    item_id :str
+
+def lookup_item(args :LookupArgs) -> str|ToolError:
+    if args.item_id == 'ABC':
+        return 'Item ABC is available.'
+    return ToolError(error='Unknown item ID')
+
+with Agent(
+    AgentConfig(no_default_tools=True, system_prompt='Answer inventory questions using the lookup tool.'),
+    tools=[FunctionTool(
+        name='lookup',
+        description='Look up an inventory item by ID.',
+        arguments=LookupArgs,
+        handler=lookup_item,
+    )],
+) as agent:
+    print(agent.ask('Is item ABC available?'))
+```
+
+With `no_default_tools=False`, supplied tools are available alongside Python and
+Bash. With `no_default_tools=True`, only supplied tools are available. Tool names
+must contain 1 to 64 ASCII letters, digits, underscores, or dashes. Duplicate names,
+including collisions with enabled defaults, raise `ValueError` during agent
+construction. A supplied tool can use the name `python` or `bash` when the defaults
+are disabled. `agent.tools` returns a tuple of the registered tools in registration
+order; changing the original input collection does not change the registry. All
+chats from an agent share the registered tools and their handlers.
+
+Application handlers execute in the host process with the application's access
+and permissions. They manage their own resource limits; sandbox execution limits
+apply to calls through `SandboxRunner`. The agent's `max_steps` and `max_tool_calls`
+budgets apply to all registered tools. Uncaught handler exceptions propagate and
+leave conversation history unchanged. Completed tool side effects persist across
+failed turns and `reset()`.
 
 `chat.run(prompt, response_format=...)` and `agent.ask(prompt, response_format=...)`
 accept a Pydantic model class or the SDK's `ResponseFormat` dictionaries (`text`,
@@ -198,9 +253,11 @@ take precedence over tool-call generation. Both streaming modes use this process
 Ordinary text responses use the normal tool loop without an extra formatting request.
 The extra request counts toward `max_steps`.
 
-With `no_tools=True`, the requested format is sent on the first request. JSON and
-Pydantic responses use one model request per turn, without a schema hint or a
-separate formatting request, in both streaming modes.
+When no tools are registered (`no_default_tools=True` with no supplied tools), the
+requested format is sent on the first request. JSON and Pydantic responses use one
+model request per turn, without a schema hint or a separate formatting request, in
+both streaming modes. Custom-only agents use the same tool loop and final
+formatting request as agents with default tools.
 
 ```python
 from pydantic import BaseModel
@@ -215,11 +272,11 @@ json_text = agent.ask('Return a JSON object.', response_format={'type': 'json_ob
 ```
 
 Pydantic calls use the SDK's parsing helpers and, when tools are enabled, strict
-Python/Bash tool schemas. Strict Bash tool calls include `stdin`, using `""` when no
-input is needed. Other formats use non-strict tool schemas with optional Bash stdin
-when tools are enabled. The SDK generates the strict schemas from the Pydantic
-models. The configured model/server must
-support these schemas.
+function schemas for all registered tools. The SDK generates strict schemas from
+the Pydantic argument models, making fields with defaults required in the schema.
+Strict Bash tool calls include `stdin`, using `""` when no input is needed. Other
+response formats use non-strict tool schemas, retaining defaults such as optional
+Bash stdin. The configured model/server must support these schemas.
 
 For Pydantic calls, refusals and missing parsed output raise `AgentError`; SDK
 parsing and validation errors propagate. Strict tool-argument parsing can fail
@@ -229,7 +286,7 @@ workspace writes persist. History contains response text and backend metadata;
 SDK parsing fields and parsed model instances are excluded. History also retains
 any schema hint, the draft answer, and formatting instruction used for structured turns.
 
-The tools are `python(code)` and `bash(code, stdin='')`.
+The default tools are `python(code)` and `bash(code, stdin='')`.
 Bash runs the supplied code with `bash -c` in `/work`; the agent can run saved
 scripts with `bash scriptname.sh`, list files with `ls`, or read them with `cat`.
 For literal file contents, it can call Bash with `code: 'cat >x.txt'` and those
@@ -240,7 +297,7 @@ The Bash description recommends `set -euo pipefail` for substantial scripts;
 these options are enabled by the script itself. Both tools share resource limits,
 the workspace, and tool-call budgets. The runner also exposes `run_bash(code, stdin='')`.
 
-When tools are enabled and the configured workspace contains a non-empty UTF-8
+When default tools are enabled and the configured workspace contains a non-empty UTF-8
 `AGENTS.md`, each new chat loads it as a separate user message before the task,
 using the instruction wrapper
 documented in the [OpenAI Codex prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide#using-agentsmd).
@@ -267,9 +324,11 @@ that would exceed the budget is rejected before any of its tools execute. Code
 and output limits count UTF-8 bytes. `SandboxRunner.run_py()` and `run_bash()` return a Pydantic
 `SandboxResult` with attribute access (`result.output`, `result.exit_code`) and
 timeout, output overflow, and OOM flags. `output` combines the container's stdout
-and stderr under the same output limit. `Agent.dispatch()` returns a separate
-`ToolError` with an `error` message for calls rejected before execution; uncaught
-Python exceptions appear in `output` with a nonzero `exit_code`. Docker/transport
+and stderr under the same output limit. `Agent.dispatch()` invokes a registered
+tool and returns its string or Pydantic result. Unknown tools and invalid arguments
+return a `ToolError` with an `error` message before execution; sandbox code/stdin
+validation failures also return `ToolError`. Uncaught sandboxed Python exceptions
+appear in `output` with a nonzero `exit_code`. Docker/transport
 failures, incomplete model responses, and exhausted budgets raise exceptions. Failed turns leave conversation
 history unchanged, but completed workspace writes persist. Output is captured through
 a direct attachment established before execution, independently of Docker log rotation.

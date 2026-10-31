@@ -94,12 +94,12 @@ class CLITests(CLIFixture):
             main()
         self.load.assert_called_once_with('custom.json5')
         config = self.agent_factory.call_args.args[0]
-        self.assertTrue(config.no_tools)
+        self.assertTrue(config.no_default_tools)
         self.assertEqual(config.system_prompt, 'Translate données.')
         self.assertTrue(config.print_intermediate)
         self.assertEqual(config.llm, self.load.return_value.llm)
         self.assertEqual(config.sandbox, self.load.return_value.sandbox)
-        self.assertFalse(self.load.return_value.no_tools)
+        self.assertFalse(self.load.return_value.no_default_tools)
         self.assertEqual(self.load.return_value.system_prompt, AgentConfig().system_prompt)
         self.chat.run.assert_called_once_with('question', response_format=omit)
         self.agent.sandbox.run_bash.assert_not_called()
@@ -115,16 +115,16 @@ class CLITests(CLIFixture):
         self.agent_factory.assert_not_called()
         self.assertIn('--plain requires a non-empty system prompt', self.stderr.getvalue())
 
-    def test_no_tools_interactive_skips_sandbox(self) -> None:
+    def test_no_default_tools_interactive_skips_sandbox(self) -> None:
         self.agent.sandbox.run_bash.side_effect = DockerException('Docker unavailable')
-        for flags, loaded_config in ((['--plain', 'Custom prompt'], AgentConfig()), ([], AgentConfig(no_tools=True))):
+        for flags, loaded_config in ((['--plain', 'Custom prompt'], AgentConfig()), ([], AgentConfig(no_default_tools=True))):
             with self.subTest(flags=flags), patch('sys.argv', ['sb-py-agent', *flags]):
                 self.load.return_value = loaded_config
                 self.chat.run.side_effect = ['one', 'two']
                 self.session.prompt.side_effect = ['first', 'second', EOFError]
                 main()
                 config = self.agent_factory.call_args.args[0]
-                self.assertTrue(config.no_tools)
+                self.assertTrue(config.no_default_tools)
                 self.assertEqual(config.system_prompt, 'Custom prompt' if flags else loaded_config.system_prompt)
         self.assertEqual([item.args for item in self.chat.run.call_args_list], [('first',), ('second',)] * 2)
         self.agent.sandbox.run_bash.assert_not_called()

@@ -69,7 +69,7 @@ class ResponseColorTests(OutputFixture):
                     self.stderr.truncate()
                     self.responses.append(stream_response({'refusal': 'Cannot comply.'}) if intermediate else
                         httpx2.Response(200, json=response.model_dump()))
-                    agent = Agent(self.agent.config.model_copy(update={'print_intermediate': intermediate, 'no_tools': True}),
+                    agent = Agent(self.agent.config.model_copy(update={'print_intermediate': intermediate, 'no_default_tools': True}),
                         client=self.client, sandbox=self.agent.sandbox)
                     with (
                         patch.dict('os.environ', {}, clear=True),

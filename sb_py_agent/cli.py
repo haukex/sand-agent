@@ -34,7 +34,7 @@ def main() -> None:
     parser.add_argument('--reasoning', choices=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
         help='Override llm.reasoning_effort (support depends on the model/server)')
     parser.add_argument('--plain', metavar='SYSTEM_PROMPT',
-        help='Override the system prompt; disable tools, workspace instructions, and sandbox checks')
+        help='Override the system prompt; disable default tools, workspace instructions, and sandbox checks')
     parser.add_argument('-v', '--verbose', action='store_true',
         help='Stream reasoning and assistant text; show prompts and tool calls/results on stderr')
     parser.add_argument('--schema', type=Path, metavar='FILE', help='JSON Schema file for the final response (implies --json)')
@@ -65,7 +65,7 @@ def main() -> None:
     if args.reasoning is not None:
         config = config.model_copy(update={'llm': config.llm.model_copy(update={'reasoning_effort': args.reasoning})})
     if args.plain is not None:
-        config = config.model_copy(update={'no_tools': True, 'system_prompt': args.plain})
+        config = config.model_copy(update={'no_default_tools': True, 'system_prompt': args.plain})
     if args.verbose:
         config = config.model_copy(update={'print_intermediate': True})
     with Agent(config) as agent:
@@ -75,7 +75,7 @@ def main() -> None:
             _print_answer(answer, chat, print_intermediate=config.print_intermediate)
             return
         try:
-            if not config.no_tools:
+            if not config.no_default_tools:
                 cprint('Checking sandbox...', 'yellow')
                 try:
                     result = agent.sandbox.run_bash("python -c 'pass'")

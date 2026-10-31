@@ -11,8 +11,7 @@ from openai import OpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionMessageCustomToolCall, ChatCompletionMessageFunctionToolCall
 from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCallUnion
 
-from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult, SandboxRunner
-from sb_py_agent.agent import ToolError
+from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult, SandboxRunner, ToolError
 
 # spell: ignore ELOOP mkfifo
 
@@ -112,7 +111,7 @@ class AgentTests(AgentFixture):
             with self.subTest(arguments=arguments):
                 call = tool_call()
                 call.function.arguments = arguments
-                self.assertEqual(self.agent.dispatch(call), ToolError(error='Expected valid JSON with exactly one string argument: code'))
+                self.assertEqual(self.agent.dispatch(call), ToolError(error='Invalid arguments for tool python; expected JSON matching its schema'))
         self.assertEqual(self.agent.dispatch(tool_call(name='shell')), ToolError(error='Unknown tool'))
         self.assertEqual(self.agent.dispatch(tool_call('\x00')), ToolError(error='Code must not contain NUL characters'))
         self.assertEqual(self.agent.dispatch(tool_call('é' * 25_001)), ToolError(error='Code exceeds the size limit in UTF-8 bytes'))
@@ -230,9 +229,9 @@ class AgentTests(AgentFixture):
 
 class WorkspaceInstructionTests(AgentFixture):
 
-    def test_no_tools_skips_workspace_instructions_and_keeps_prompt_independent(self) -> None:
+    def test_no_default_tools_skips_workspace_instructions_and_keeps_prompt_independent(self) -> None:
         (self.workdir / 'AGENTS.md').write_text('Workspace instructions', encoding='utf-8')
-        agent = Agent(AgentConfig(no_tools=True), client=self.client, sandbox=self.agent.sandbox)
+        agent = Agent(AgentConfig(no_default_tools=True), client=self.client, sandbox=self.agent.sandbox)
         self.assertEqual(agent.config.system_prompt, AgentConfig().system_prompt)
         self.create.return_value = completion('answer')
         with patch('sb_py_agent.agent.os.open', side_effect=AssertionError('Workspace must not be read')) as open_file:

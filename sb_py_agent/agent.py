@@ -1,5 +1,6 @@
-"""A synchronous, stateful Chat Completions agent with sandboxed Python and Bash tools."""
+"""A synchronous, stateful Chat Completions agent with sandboxed and application tools."""
 
+from collections.abc import Iterable
 from copy import deepcopy
 import json
 import os
@@ -8,12 +9,12 @@ import sys
 from types import TracebackType
 from typing import Self, overload
 
-from openai import ContentFilterFinishReasonError, LengthFinishReasonError, Omit, OpenAI, omit, pydantic_function_tool
+from openai import ContentFilterFinishReasonError, LengthFinishReasonError, Omit, OpenAI, omit
 from openai.lib._parsing import parse_chat_completion, type_to_response_format_param
 from openai.lib.streaming.chat import ChatCompletionStream
 from openai.types.chat import (
     ChatCompletion, ChatCompletionAssistantMessageParam, ChatCompletionMessage, ChatCompletionMessageFunctionToolCall,
-    ChatCompletionMessageParam, ChatCompletionToolParam, ChatCompletionUserMessageParam,
+    ChatCompletionMessageParam, ChatCompletionUserMessageParam,
 )
 from openai.types.chat.completion_create_params import ResponseFormat
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -21,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from ._output import cprint
 from .config import AgentConfig
 from .sandbox_runner import SandboxResult, SandboxRunner
+from .tools import FunctionTool, ToolError
 
 # spell: ignore NONBLOCK RDONLY cprint fstat
 
@@ -35,39 +37,6 @@ class PythonArguments(BaseModel):
 
 class BashArguments(PythonArguments):
     stdin :str = ''
-
-
-PYTHON_TOOL :ChatCompletionToolParam = {
-    'type': 'function',
-    'function': {
-        'name': 'python',
-        'description': 'Run Python in /work. Files there persist; variables and imports reset each call. '
-            'Use print() for output. No external network.',
-        'parameters': PythonArguments.model_json_schema(),
-    },
-}
-
-BASH_TOOL :ChatCompletionToolParam = {
-    'type': 'function',
-    'function': {
-        'name': 'bash',
-        'description': 'Run Bash code in /work. Files persist; shell state resets each call. '
-            'Stdin is literal text followed by EOF; use an empty string for none. '
-            'Use `set -euo pipefail` for substantial scripts. No external network.',
-        'parameters': BashArguments.model_json_schema(),
-    },
-}
-
-STRICT_PYTHON_TOOL = pydantic_function_tool(PythonArguments, name='python', description=PYTHON_TOOL['function'].get('description'))
-STRICT_BASH_TOOL = pydantic_function_tool(BashArguments, name='bash', description=BASH_TOOL['function'].get('description'))
-
-
-class ToolError(BaseModel):
-    """A rejected tool call; no sandbox process was started."""
-
-    model_config = ConfigDict(extra='forbid', strict=True)
-
-    error :str
 
 
 class AgentError(RuntimeError):
@@ -127,28 +96,47 @@ class _CompletionOutput:
             cprint(text, 'red' if message.refusal else 'light_yellow', end='' if text.endswith('\n') else '\n')
 
 
-def _print_tool_result(call_id :str, result :SandboxResult|ToolError) -> None:
+def _print_tool_result(call_id :str, result :str|BaseModel, content :str) -> None:
     cprint(f"### Tool result: {call_id}", 'cyan', attrs=['bold'])
-    if isinstance(result, ToolError):
-        cprint(result.model_dump_json(), 'light_yellow')
-    elif result.output:
-        cprint(result.output,
-            'red' if result.exit_code or result.timed_out or result.output_limit_exceeded or result.oom_killed else 'cyan',
-            end='' if result.output.endswith('\n') else '\n')
-    for field, value in result.model_dump(exclude={'output', 'error'}).items():
-        if value:
-            cprint(f"{field}: {value}", 'red')
+    if isinstance(result, SandboxResult):
+        if result.output:
+            cprint(result.output,
+                'red' if result.exit_code or result.timed_out or result.output_limit_exceeded or result.oom_killed else 'cyan',
+                end='' if result.output.endswith('\n') else '\n')
+        for field, value in result.model_dump(exclude={'output'}).items():
+            if value:
+                cprint(f"{field}: {value}", 'red')
+    else:
+        cprint(content, 'light_yellow' if isinstance(result, ToolError) else 'cyan', end='' if content.endswith('\n') else '\n')
 
 
 class Agent:
     """Share a client and workspace between independent conversations.
 
     Use as a context manager or call ``close()``. An injected OpenAI client remains
-    owned by the caller. Docker connections are opened and closed for each tool call.
+    owned by the caller. Docker connections are opened and closed for each sandbox
+    tool call. Additional tools run their handlers in the application process.
     """
 
-    def __init__(self, config :AgentConfig, *, client :OpenAI|None = None, sandbox :SandboxRunner|None = None):
+    def __init__(self, config :AgentConfig, *, client :OpenAI|None = None, sandbox :SandboxRunner|None = None,
+            tools :Iterable[FunctionTool] = ()):
         self.config = config
+        self.sandbox = sandbox if sandbox is not None else SandboxRunner(config.sandbox)
+        self._tools :dict[str, FunctionTool] = {} if config.no_default_tools else {
+            tool.name: tool for tool in (
+                FunctionTool(name='python', arguments=PythonArguments, handler=self._run_code,
+                    description='Run Python in /work. Files there persist; variables and imports reset each call. '
+                        'Use print() for output. No external network.'),
+                FunctionTool(name='bash', arguments=BashArguments, handler=self._run_code,
+                    description='Run Bash code in /work. Files persist; shell state resets each call. '
+                        'Stdin is literal text followed by EOF; use an empty string for none. '
+                        'Use `set -euo pipefail` for substantial scripts. No external network.'),
+            )
+        }
+        for tool in tools:
+            if tool.name in self._tools:
+                raise ValueError(f"Duplicate tool name: {tool.name}")
+            self._tools[tool.name] = tool
         self._owns_client = client is None
         self._closed = False
         self.client = client if client is not None else OpenAI(
@@ -157,7 +145,11 @@ class Agent:
             timeout=config.llm.timeout,
             max_retries=config.llm.max_retries,
         )
-        self.sandbox = sandbox if sandbox is not None else SandboxRunner(config.sandbox)
+
+    @property
+    def tools(self) -> tuple[FunctionTool, ...]:
+        """The registered tools, including enabled defaults, in registration order."""
+        return tuple(self._tools.values())
 
     @property
     def closed(self) -> bool:
@@ -176,15 +168,13 @@ class Agent:
         """Run a single turn in a fresh conversation."""
         return self.new_chat().run(prompt, response_format=response_format)
 
-    def dispatch(self, call :ChatCompletionMessageFunctionToolCall) -> SandboxResult|ToolError:
-        """Validate model-supplied arguments before crossing the sandbox boundary."""
-        if call.function.name not in {'python', 'bash'}:
+    def dispatch(self, call :ChatCompletionMessageFunctionToolCall) -> str|BaseModel:
+        """Validate model-supplied arguments and invoke a registered tool."""
+        if (tool := self._tools.get(call.function.name)) is None:
             return ToolError(error='Unknown tool')
-        try:
-            args = (BashArguments if call.function.name == 'bash' else PythonArguments).model_validate_json(call.function.arguments)
-        except ValidationError:
-            return ToolError(error='Expected valid JSON with string code and optional string stdin; no extra arguments'
-                if call.function.name == 'bash' else 'Expected valid JSON with exactly one string argument: code')
+        return tool.invoke(call.function.arguments)
+
+    def _run_code(self, args :PythonArguments) -> SandboxResult|ToolError:
         try:
             self.sandbox.validate_code(args.code)
             if isinstance(args, BashArguments):
@@ -211,15 +201,15 @@ class Agent:
 class ChatSession:
     """An independent message history. Calls are synchronous and must not overlap.
 
-    Failed turns leave history unchanged. Workspace writes already made by a tool
-    survive both failed turns and ``reset()``.
+    Failed turns leave history unchanged. Completed tool side effects, including
+    workspace writes, survive both failed turns and ``reset()``.
     """
 
     def __init__(self, *, client :Agent, system_prompt :str):
         self.client = client
         self.system_prompt = system_prompt
         self._workspace_instructions = ''
-        if not client.config.no_tools:
+        if not client.config.no_default_tools:
             try:
                 # Do not follow workspace symlinks into host files or block on special files such as FIFOs.
                 fd = os.open(client.sandbox.config.workdir.expanduser() / 'AGENTS.md', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -259,9 +249,9 @@ class ChatSession:
 
     def _complete(self, messages :list[ChatCompletionMessageParam], response_format :ResponseFormatInput,
             *, formatting :bool = False) -> ChatCompletion:
-        no_tools = formatting or self.client.config.no_tools
-        tools = omit if no_tools else [STRICT_PYTHON_TOOL, STRICT_BASH_TOOL] if isinstance(response_format, type) else [PYTHON_TOOL, BASH_TOOL]
-        include_format = no_tools or (isinstance(response_format, dict) and response_format['type'] == 'text')
+        tools_disabled = formatting or not self.client.tools
+        tools = omit if tools_disabled else [tool.schema(strict=isinstance(response_format, type)) for tool in self.client.tools]
+        include_format = tools_disabled or (isinstance(response_format, dict) and response_format['type'] == 'text')
         extra_body = None if self.client.config.llm.reasoning_budget is None else {
             'reasoning_budget_tokens': self.client.config.llm.reasoning_budget,
             # End reasoning explicitly so it does not continue in the answer channel after the budget is exhausted.
@@ -274,13 +264,13 @@ class ChatSession:
                         model=self.client.config.llm.model, messages=messages, tools=tools,
                         reasoning_effort=self.client.config.llm.reasoning_effort or omit,
                         max_tokens=self.client.config.llm.max_tokens or omit, extra_body=extra_body,
-                        response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
+                        response_format=response_format if include_format else omit, tool_choice='none' if tools_disabled else omit,
                     )
                 return self.client.client.chat.completions.create(
                     model=self.client.config.llm.model, messages=messages, tools=tools,
                     reasoning_effort=self.client.config.llm.reasoning_effort or omit,
                     max_tokens=self.client.config.llm.max_tokens or omit, extra_body=extra_body,
-                    response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
+                    response_format=response_format if include_format else omit, tool_choice='none' if tools_disabled else omit,
                 )
             output = _CompletionOutput()
             try:
@@ -289,7 +279,7 @@ class ChatSession:
                     reasoning_effort=self.client.config.llm.reasoning_effort or omit, stream=True,
                     max_tokens=self.client.config.llm.max_tokens or omit, extra_body=extra_body,
                     response_format=type_to_response_format_param(response_format) if include_format else omit,
-                    tool_choice='none' if no_tools else omit,
+                    tool_choice='none' if tools_disabled else omit,
                 ) as raw_stream:
                     if raw_stream.response.headers.get('content-type', '').split(';')[0].strip().lower() == 'application/json':
                         # Some compatible servers ignore stream=True. Parse the same response, without issuing another request.
@@ -338,9 +328,9 @@ class ChatSession:
         messages.append({'role': 'user', 'content': prompt})
         calls_used = 0
         formatting = False
-        needs_formatting = not self.client.config.no_tools and not isinstance(response_format, Omit) and not (
+        needs_formatting = bool(self.client.tools) and not isinstance(response_format, Omit) and not (
             isinstance(response_format, dict) and response_format['type'] == 'text')
-        if schema_hint := (None if self.client.config.no_tools else _schema_hint(response_format)):
+        if schema_hint := (_schema_hint(response_format) if self.client.tools else None):
             self._append_intermediate(messages, {'role': 'user', 'content': schema_hint})
 
         for _ in range(self.client.config.max_steps):
@@ -388,8 +378,8 @@ class ChatSession:
                 self._messages = messages
                 return parsed
 
-            if self.client.config.no_tools or formatting:
-                raise AgentError('Model requested tools while tools are disabled' if self.client.config.no_tools
+            if not self.client.tools or formatting:
+                raise AgentError('Model requested tools while tools are disabled' if not self.client.tools
                     else 'Model requested tools during final formatting')
             # Validate the entire batch before executing any call in it.
             if calls_used + len(message.tool_calls) > self.client.config.max_tool_calls:
@@ -406,20 +396,24 @@ class ChatSession:
                 calls_used += 1
                 if self.client.config.print_intermediate:
                     cprint(f"### Tool call: {call.function.name} ({call.id})", 'light_magenta', attrs=['bold'])
-                    try:
-                        args = (BashArguments if call.function.name == 'bash' else PythonArguments).model_validate_json(call.function.arguments)
-                    except ValidationError:
-                        args = None
+                    args = None
+                    if not self.client.config.no_default_tools and call.function.name in {'python', 'bash'}:
+                        try:
+                            args = (BashArguments if call.function.name == 'bash' else PythonArguments).model_validate_json(
+                                call.function.arguments)
+                        except ValidationError:
+                            pass
                     cprint(args.code if args is not None else call.function.arguments, 'light_magenta')
                     if isinstance(args, BashArguments) and args.stdin:
                         cprint('### Stdin', 'light_magenta', attrs=['bold'])
                         cprint(args.stdin, 'light_magenta')
                 result = self.client.dispatch(call)
+                content = result if isinstance(result, str) else result.model_dump_json()
                 if self.client.config.print_intermediate:
-                    _print_tool_result(call.id, result)
+                    _print_tool_result(call.id, result, content)
                 messages.append({
                     'role': 'tool', 'tool_call_id': call.id,
-                    'content': result.model_dump_json(),
+                    'content': content,
                 })
 
         raise AgentError('Agent did not finish within the step limit')

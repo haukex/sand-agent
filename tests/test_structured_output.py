@@ -5,14 +5,13 @@ from unittest.mock import patch
 
 import httpx2
 from openai import Omit, OpenAI, omit
-from openai.types.chat import ChatCompletion, ChatCompletionMessage
+from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.completion_create_params import ResponseFormat
 from pydantic import BaseModel
 
 from sb_py_agent import Agent, AgentConfig, AgentError, LLMConfig
-from sb_py_agent.agent import PYTHON_TOOL
 from .test_agent import RESULT, completion, tool_call
-from .test_output import OutputFixture, stream_response
+from .test_output import OutputFixture
 
 
 class Total(BaseModel):
@@ -25,28 +24,15 @@ class Label(BaseModel):
 
 class PydanticOutputTests(OutputFixture):
 
-    def queue(self, intermediate :bool, *responses :ChatCompletion) -> None:
-        for response in responses:
-            if intermediate:
-                choice = response.choices[0]
-                delta = choice.message.model_dump(exclude={'tool_calls'}, exclude_unset=True)
-                if choice.message.tool_calls:
-                    delta['tool_calls'] = [
-                        {'index': index, **call.model_dump(exclude_unset=True)} for index, call in enumerate(choice.message.tool_calls)
-                    ]
-                self.responses.append(stream_response(delta, finish_reason=choice.finish_reason))
-            else:
-                self.responses.append(httpx2.Response(200, json=response.model_dump()))
-
     def test_generation_options_are_sent_on_every_request(self) -> None:
         formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (omit, {'type': 'json_object'}, Total)
-        for intermediate, no_tools, effort, max_tokens, reasoning_budget in product(
+        for intermediate, no_default_tools, effort, max_tokens, reasoning_budget in product(
                 (False, True), (False, True), (None, 'none', 'high'), (None, 8192), (None, 0, 4096)):
             for response_format in formats:
-                with self.subTest(print_intermediate=intermediate, no_tools=no_tools, effort=effort, response_format=response_format,
+                with self.subTest(print_intermediate=intermediate, no_default_tools=no_default_tools, effort=effort, response_format=response_format,
                         max_tokens=max_tokens, reasoning_budget=reasoning_budget):
                     self.requests.clear()
-                    if not no_tools:
+                    if not no_default_tools:
                         self.queue(intermediate, completion(calls=[tool_call()]))
                         if not isinstance(response_format, Omit):
                             self.queue(intermediate, completion('The total is 42.'))
@@ -54,10 +40,10 @@ class PydanticOutputTests(OutputFixture):
                     agent = Agent(AgentConfig(llm=LLMConfig.model_validate({
                         'reasoning_effort': effort, 'max_tokens': max_tokens, 'reasoning_budget': reasoning_budget,
                     }),
-                        no_tools=no_tools, print_intermediate=intermediate), client=self.client, sandbox=self.agent.sandbox)
+                        no_default_tools=no_default_tools, print_intermediate=intermediate), client=self.client, sandbox=self.agent.sandbox)
                     self.assertEqual(agent.ask('Calculate a total', response_format=response_format),
                         Total(total=42) if isinstance(response_format, type) else '{"total":42}')
-                    self.assertEqual(len(self.requests), 1 if no_tools else 2 if isinstance(response_format, Omit) else 3)
+                    self.assertEqual(len(self.requests), 1 if no_default_tools else 2 if isinstance(response_format, Omit) else 3)
                     for request in self.requests:
                         sent = json.loads(request.content)
                         if effort is None:
@@ -76,7 +62,7 @@ class PydanticOutputTests(OutputFixture):
                             self.assertEqual(sent['reasoning_budget_message'],
                                 '\nI have checked enough. I will now provide only the requested final answer.\n')
 
-    def test_no_tools_returns_each_format_in_one_request(self) -> None:
+    def test_no_default_tools_returns_each_format_in_one_request(self) -> None:
         formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (
             omit, {'type': 'text'}, {'type': 'json_object'},
             {'type': 'json_schema', 'json_schema': {'name': 'total', 'schema': {
@@ -88,7 +74,7 @@ class PydanticOutputTests(OutputFixture):
                 with self.subTest(print_intermediate=intermediate, response_format=response_format):
                     self.requests.clear()
                     self.queue(intermediate, completion('{"total":42}'))
-                    agent = Agent(AgentConfig(no_tools=True, print_intermediate=intermediate, max_steps=1, system_prompt='Custom prompt'),
+                    agent = Agent(AgentConfig(no_default_tools=True, print_intermediate=intermediate, max_steps=1, system_prompt='Custom prompt'),
                         client=self.client, sandbox=self.agent.sandbox)
                     chat = agent.new_chat()
                     self.assertEqual(chat.run('Answer', response_format=response_format),
@@ -113,24 +99,24 @@ class PydanticOutputTests(OutputFixture):
         self.run_tool.assert_not_called()
 
     def test_json_fallback_preserves_pydantic_parsing_and_tool_loop(self) -> None:
-        for no_tools in (False, True):
-            with self.subTest(no_tools=no_tools):
+        for no_default_tools in (False, True):
+            with self.subTest(no_default_tools=no_default_tools):
                 self.requests.clear()
                 self.stderr.seek(0)
                 self.stderr.truncate()
-                if not no_tools:
+                if not no_default_tools:
                     self.queue(False, completion(calls=[tool_call()]), completion('The total is 42.'))
                 self.queue(False, completion('{"total":42}'))
-                agent = Agent(AgentConfig(no_tools=no_tools, print_intermediate=True), client=self.client, sandbox=self.agent.sandbox)
+                agent = Agent(AgentConfig(no_default_tools=no_default_tools, print_intermediate=True), client=self.client, sandbox=self.agent.sandbox)
                 self.assertEqual(agent.ask('Calculate', response_format=Total), Total(total=42))
-                self.assertEqual(len(self.requests), 1 if no_tools else 3)
+                self.assertEqual(len(self.requests), 1 if no_default_tools else 3)
                 for request in self.requests:
                     self.assertTrue(json.loads(request.content)['stream'])
                 self.assertEqual(self.stderr.getvalue().count('{"total":42}'), 1)
                 self.assertNotIn('CORRECTION', self.stderr.getvalue())
         self.run_tool.assert_called_once_with('print(42)')
 
-    def test_no_tools_rejects_calls_without_changing_history(self) -> None:
+    def test_no_default_tools_rejects_calls_without_changing_history(self) -> None:
         formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (omit, {'type': 'json_object'}, Total)
         for intermediate in (False, True):
             for response_format in formats:
@@ -139,7 +125,8 @@ class PydanticOutputTests(OutputFixture):
                         response = completion(calls=[tool_call(), tool_call(name='bash', call_id='call-2')])
                         response.choices[0].finish_reason = reason
                         self.queue(intermediate, response)
-                        agent = Agent(AgentConfig(no_tools=True, print_intermediate=intermediate), client=self.client, sandbox=self.agent.sandbox)
+                        agent = Agent(AgentConfig(no_default_tools=True, print_intermediate=intermediate),
+                            client=self.client, sandbox=self.agent.sandbox)
                         chat = agent.new_chat()
                         before = chat.messages
                         with patch.object(agent, 'dispatch') as dispatch:
@@ -311,7 +298,7 @@ class PydanticOutputTests(OutputFixture):
             # Establish that sending both fields reproduces the reported failure.
             control = client.chat.completions.create(
                 model='test-model', messages=[{'role': 'user', 'content': 'Calculate'}],
-                tools=[PYTHON_TOOL], response_format=response_format,
+                tools=[self.agent.tools[0].schema()], response_format=response_format,
             )
             self.assertFalse(control.choices[0].message.tool_calls)
             self.assertIn('action_input', control.choices[0].message.content or '')

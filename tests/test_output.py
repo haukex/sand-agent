@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import httpx2
 from openai import OpenAI
+from openai.types.chat import ChatCompletion
 from openai.types.chat.completion_create_params import ResponseFormat
 from termcolor import can_colorize
 
@@ -68,6 +69,19 @@ class OutputFixture(unittest.TestCase):
             print_intermediate=True, sandbox=SandboxConfig(workdir=self.workdir),
         ), client=self.client)
         self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run_py', return_value=RESULT))
+
+    def queue(self, intermediate :bool, *responses :ChatCompletion) -> None:
+        for response in responses:
+            if intermediate:
+                choice = response.choices[0]
+                delta = choice.message.model_dump(exclude={'tool_calls', 'role'}, exclude_unset=True)
+                if choice.message.tool_calls:
+                    delta['tool_calls'] = [
+                        {'index': index, **call.model_dump(exclude_unset=True)} for index, call in enumerate(choice.message.tool_calls)
+                    ]
+                self.responses.append(stream_response(delta, finish_reason=choice.finish_reason))
+            else:
+                self.responses.append(httpx2.Response(200, json=response.model_dump()))
 
 
 class OutputTests(OutputFixture):

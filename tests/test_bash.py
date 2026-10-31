@@ -6,8 +6,7 @@ from unittest.mock import MagicMock, call, patch
 
 from docker.errors import APIError
 
-from sb_py_agent import Agent, AgentConfig, SandboxConfig, SandboxRunner
-from sb_py_agent.agent import ToolError
+from sb_py_agent import Agent, AgentConfig, SandboxConfig, SandboxRunner, ToolError
 # Exercise the private transport directly to test partial writes and shutdown failures without Docker.
 from sb_py_agent.sandbox_runner import _AttachedOutput  # pyright: ignore[reportPrivateUsage]
 from .test_agent import RESULT, AgentFixture, completion, tool_call
@@ -36,7 +35,7 @@ class BashAgentTests(AgentFixture):
                 tool = tool_call(name='bash')
                 tool.function.arguments = arguments
                 self.assertEqual(self.agent.dispatch(tool), ToolError(
-                    error='Expected valid JSON with string code and optional string stdin; no extra arguments'))
+                    error='Invalid arguments for tool bash; expected JSON matching its schema'))
         self.assertEqual(self.agent.dispatch(tool_call('bad\x00code', name='bash')), ToolError(error='Code must not contain NUL characters'))
         self.assertEqual(self.agent.dispatch(tool_call('cat', name='bash', stdin='é' * 32_769)),
             ToolError(error='Stdin exceeds the size limit in UTF-8 bytes'))
