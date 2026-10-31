@@ -34,6 +34,15 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(effort=effort):
                 self.assertEqual(LLMConfig.model_validate({'reasoning_effort': effort}).reasoning_effort, effort)
 
+    def test_token_limits(self) -> None:
+        self.assertIsNone(LLMConfig().max_tokens)
+        self.assertIsNone(LLMConfig().reasoning_budget)
+        for max_tokens, reasoning_budget in ((None, None), (8192, None), (None, 4096), (8192, 4096), (1, 0), (1, 4096)):
+            with self.subTest(max_tokens=max_tokens, reasoning_budget=reasoning_budget):
+                config = LLMConfig.model_validate({'max_tokens': max_tokens, 'reasoning_budget': reasoning_budget})
+                self.assertEqual(config.max_tokens, max_tokens)
+                self.assertEqual(config.reasoning_budget, reasoning_budget)
+
     def test_json5_and_paths(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json5'
@@ -68,6 +77,10 @@ class ConfigTests(unittest.TestCase):
             {'llm': {'timeout': 0}}, {'llm': {'model': ''}}, {'llm': {'model': 4}}, {'llm': {'api_key_env': ''}},
             {'llm': {'reasoning_effort': ''}}, {'llm': {'reasoning_effort': 'auto'}}, {'llm': {'reasoning_effort': 'HIGH'}},
             {'llm': {'reasoning_effort': 1}}, {'llm': {'reasoning_effort': True}},
+            {'llm': {'max_tokens': 0}}, {'llm': {'max_tokens': -1}}, {'llm': {'max_tokens': True}}, {'llm': {'max_tokens': False}},
+            {'llm': {'max_tokens': '8192'}}, {'llm': {'max_tokens': 8192.0}},
+            {'llm': {'reasoning_budget': -1}}, {'llm': {'reasoning_budget': True}}, {'llm': {'reasoning_budget': False}},
+            {'llm': {'reasoning_budget': '4096'}}, {'llm': {'reasoning_budget': 4096.0}},
             {'llm': {'typo': 3}}, {'sandbox': {'typo': 3}}, {'sandbox': {'runtime': ''}}, {'sandbox': {'image': ''}},
             {'sandbox': {'workdir': 123}}, {'sandbox': {'output_limit': '100'}}, {'sandbox': {'code_limit': True}},
             {'sandbox': {'time_limit': float('nan')}}, {'sandbox': {'docker_timeout': 0}}, {'sandbox': {'memory_limit': 0}},

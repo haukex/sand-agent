@@ -38,18 +38,22 @@ class PydanticOutputTests(OutputFixture):
             else:
                 self.responses.append(httpx2.Response(200, json=response.model_dump()))
 
-    def test_reasoning_effort_is_sent_on_every_request(self) -> None:
+    def test_generation_options_are_sent_on_every_request(self) -> None:
         formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (omit, {'type': 'json_object'}, Total)
-        for intermediate, no_tools, effort in product((False, True), (False, True), (None, 'none', 'high')):
+        for intermediate, no_tools, effort, max_tokens, reasoning_budget in product(
+                (False, True), (False, True), (None, 'none', 'high'), (None, 8192), (None, 0, 4096)):
             for response_format in formats:
-                with self.subTest(print_intermediate=intermediate, no_tools=no_tools, effort=effort, response_format=response_format):
+                with self.subTest(print_intermediate=intermediate, no_tools=no_tools, effort=effort, response_format=response_format,
+                        max_tokens=max_tokens, reasoning_budget=reasoning_budget):
                     self.requests.clear()
                     if not no_tools:
                         self.queue(intermediate, completion(calls=[tool_call()]))
                         if not isinstance(response_format, Omit):
                             self.queue(intermediate, completion('The total is 42.'))
                     self.queue(intermediate, completion('{"total":42}'))
-                    agent = Agent(AgentConfig(llm=LLMConfig.model_validate({'reasoning_effort': effort}),
+                    agent = Agent(AgentConfig(llm=LLMConfig.model_validate({
+                        'reasoning_effort': effort, 'max_tokens': max_tokens, 'reasoning_budget': reasoning_budget,
+                    }),
                         no_tools=no_tools, print_intermediate=intermediate), client=self.client, sandbox=self.agent.sandbox)
                     self.assertEqual(agent.ask('Calculate a total', response_format=response_format),
                         Total(total=42) if isinstance(response_format, type) else '{"total":42}')
@@ -60,6 +64,17 @@ class PydanticOutputTests(OutputFixture):
                             self.assertNotIn('reasoning_effort', sent)
                         else:
                             self.assertEqual(sent['reasoning_effort'], effort)
+                        if max_tokens is None:
+                            self.assertNotIn('max_tokens', sent)
+                        else:
+                            self.assertEqual(sent['max_tokens'], max_tokens)
+                        if reasoning_budget is None:
+                            self.assertNotIn('reasoning_budget_tokens', sent)
+                            self.assertNotIn('reasoning_budget_message', sent)
+                        else:
+                            self.assertEqual(sent['reasoning_budget_tokens'], reasoning_budget)
+                            self.assertEqual(sent['reasoning_budget_message'],
+                                '\nI have checked enough. I will now provide only the requested final answer.\n')
 
     def test_no_tools_returns_each_format_in_one_request(self) -> None:
         formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (
@@ -260,18 +275,20 @@ class PydanticOutputTests(OutputFixture):
                 self.assertIn('NUL', str(chat.messages[4].get('content')))
         self.run_tool.assert_not_called()
 
-    def test_incomplete_typed_responses_raise_agent_error(self) -> None:
-        for intermediate in (False, True):
+    def test_incomplete_responses_raise_agent_error_with_token_limits(self) -> None:
+        formats :tuple[Omit|type[Total], ...] = (omit, Total)
+        for intermediate, response_format in product((False, True), formats):
             for reason in ('length', 'content_filter'):
-                with self.subTest(print_intermediate=intermediate, reason=reason):
+                with self.subTest(print_intermediate=intermediate, response_format=response_format, reason=reason):
                     response = completion('{"total":42}')
                     response.choices[0].finish_reason = reason
                     self.queue(intermediate, response)
-                    agent = Agent(AgentConfig(print_intermediate=intermediate), client=self.client, sandbox=self.agent.sandbox)
+                    agent = Agent(AgentConfig(llm=LLMConfig(max_tokens=1, reasoning_budget=0), print_intermediate=intermediate),
+                        client=self.client, sandbox=self.agent.sandbox)
                     chat = agent.new_chat()
                     before = chat.messages
                     with self.assertRaisesRegex(AgentError, f"Incomplete completion: {reason}"):
-                        chat.run('Answer', response_format=Total)
+                        chat.run('Answer', response_format=response_format)
                     self.assertEqual(chat.messages, before)
 
     def test_llama_cpp_schema_precedence_does_not_disable_tools(self) -> None:

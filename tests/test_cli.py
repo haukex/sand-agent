@@ -61,7 +61,7 @@ class CLITests(CLIFixture):
         self.assertFalse(self.load.return_value.print_intermediate)
 
     def test_reasoning_overrides_configuration(self) -> None:
-        self.load.return_value = AgentConfig(llm=LLMConfig(model='test-model', reasoning_effort='low'))
+        self.load.return_value = AgentConfig(llm=LLMConfig(model='test-model', reasoning_effort='low', max_tokens=8192, reasoning_budget=4096))
         self.chat.run.return_value = 'answer'
         for effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
             for flags in ([], ['--plain', 'Custom prompt', '--verbose', '--json']):

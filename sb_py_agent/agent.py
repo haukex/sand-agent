@@ -262,25 +262,32 @@ class ChatSession:
         no_tools = formatting or self.client.config.no_tools
         tools = omit if no_tools else [STRICT_PYTHON_TOOL, STRICT_BASH_TOOL] if isinstance(response_format, type) else [PYTHON_TOOL, BASH_TOOL]
         include_format = no_tools or (isinstance(response_format, dict) and response_format['type'] == 'text')
-        reasoning_effort = self.client.config.llm.reasoning_effort or omit
+        extra_body = None if self.client.config.llm.reasoning_budget is None else {
+            'reasoning_budget_tokens': self.client.config.llm.reasoning_budget,
+            # End reasoning explicitly so it does not continue in the answer channel after the budget is exhausted.
+            'reasoning_budget_message': '\nI have checked enough. I will now provide only the requested final answer.\n',
+        }
         try:
             if not self.client.config.print_intermediate:
                 if isinstance(response_format, type):
                     return self.client.client.chat.completions.parse(
                         model=self.client.config.llm.model, messages=messages, tools=tools,
-                        reasoning_effort=reasoning_effort,
+                        reasoning_effort=self.client.config.llm.reasoning_effort or omit,
+                        max_tokens=self.client.config.llm.max_tokens or omit, extra_body=extra_body,
                         response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
                     )
                 return self.client.client.chat.completions.create(
                     model=self.client.config.llm.model, messages=messages, tools=tools,
-                    reasoning_effort=reasoning_effort,
+                    reasoning_effort=self.client.config.llm.reasoning_effort or omit,
+                    max_tokens=self.client.config.llm.max_tokens or omit, extra_body=extra_body,
                     response_format=response_format if include_format else omit, tool_choice='none' if no_tools else omit,
                 )
             output = _CompletionOutput()
             try:
                 with self.client.client.chat.completions.create(
                     model=self.client.config.llm.model, messages=messages, tools=tools,
-                    reasoning_effort=reasoning_effort, stream=True,
+                    reasoning_effort=self.client.config.llm.reasoning_effort or omit, stream=True,
+                    max_tokens=self.client.config.llm.max_tokens or omit, extra_body=extra_body,
                     response_format=type_to_response_format_param(response_format) if include_format else omit,
                     tool_choice='none' if no_tools else omit,
                 ) as raw_stream:

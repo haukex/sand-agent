@@ -68,6 +68,32 @@ including tool calls and structured-output formatting. It overrides
 The default is `null` (`None` in Python), which omits the API parameter and leaves
 the server default in effect. The string `none` is sent explicitly.
 
+Set `llm.max_tokens` to limit generated tokens per model request and
+`llm.reasoning_budget` to limit reasoning tokens on a supporting backend:
+
+```json5
+{
+  llm: {
+    max_tokens: 8192,
+    reasoning_budget: 4096,
+  },
+}
+```
+
+Both default to `null` (`None` in Python), which omits the corresponding request
+parameters and leaves server defaults in effect. `max_tokens` must be a positive
+integer; `reasoning_budget` must be a non-negative integer. A zero reasoning budget
+is sent explicitly, with its meaning depending on the model/server. Python callers
+can use `LLMConfig(max_tokens=8192, reasoning_budget=4096)`.
+
+The limits apply to every model request, including tool follow-ups and
+structured-output formatting, with or without streaming. They operate independently
+of `reasoning_effort`; support and interactions depend on the model/server.
+`reasoning_budget` is sent through `extra_body` as `reasoning_budget_tokens`,
+alongside a `reasoning_budget_message` instructing the model to finish reasoning
+and provide its final answer. A completion stopped by its generation limit raises
+`AgentError`.
+
 Add `-v` / `--verbose` to stream reasoning and assistant text and display injected
 prompts, tool names, code, Bash stdin, and tool results as the agent works:
 
@@ -229,7 +255,7 @@ is retained in history and sent back on subsequent requests, regardless of the
 diagnostic output settings. SDK parsing fields and streaming call indices are omitted.
 
 Configuration uses JSON5 (comments and trailing commas are supported) and Pydantic.
-Unknown options, duplicate keys, invalid types, and non-positive limits are rejected.
+Unknown options, duplicate keys, invalid types, and out-of-range limits are rejected.
 Paths loaded from a file are relative to that file, and `~` is expanded. Relative
 paths supplied directly through `SandboxConfig` are relative to the working
 directory at execution time. API keys are masked in configuration representations.
