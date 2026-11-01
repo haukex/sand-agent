@@ -4,8 +4,8 @@ from unittest.mock import patch
 import httpx2
 from openai.lib.streaming.chat import ChatCompletionStream
 
-from sb_py_agent import Agent
-from sb_py_agent.cli import main
+from sand_agent import Agent
+from sand_agent.cli import main
 from .test_agent import RESULT, completion, tool_call
 from .test_cli import CLIFixture
 from .test_output import OutputFixture, stream_response
@@ -24,7 +24,7 @@ class CLIColorTests(CLIFixture):
                     with (
                         patch.dict('os.environ', {'FORCE_COLOR': '1', 'NO_COLOR': '1' if no_color else ''}, clear=True),
                         patch.object(self.output, 'isatty', return_value=terminal),
-                        patch('sys.argv', ['sb-py-agent', *flags, 'question']),
+                        patch('sys.argv', ['sandy', *flags, 'question']),
                     ):
                         main()
                     self.assertEqual(self.output.getvalue(),
@@ -74,9 +74,9 @@ class ResponseColorTests(OutputFixture):
                     with (
                         patch.dict('os.environ', {}, clear=True),
                         patch.object(self.stdout, 'isatty', return_value=terminal),
-                        patch('sb_py_agent.cli.AgentConfig.from_file', return_value=agent.config),
-                        patch('sb_py_agent.cli.Agent', return_value=agent),
-                        patch('sys.argv', ['sb-py-agent', 'question']),
+                        patch('sand_agent.cli.AgentConfig.from_file', return_value=agent.config),
+                        patch('sand_agent.cli.Agent', return_value=agent),
+                        patch('sys.argv', ['sandy', 'question']),
                     ):
                         main()
                     self.assertEqual(self.stdout.getvalue(),

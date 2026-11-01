@@ -13,8 +13,8 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from termcolor import can_colorize
 
-from sb_py_agent import AgentConfig, LLMConfig, SandboxResult
-from sb_py_agent.cli import main
+from sand_agent import AgentConfig, LLMConfig, SandboxResult
+from sand_agent.cli import main
 
 # spell: ignore firt
 
@@ -24,10 +24,10 @@ class CLIFixture(unittest.TestCase):
         self.enterContext(patch.dict('os.environ', {'NO_COLOR': '1'}))
         self.output = self.enterContext(redirect_stdout(StringIO()))
         self.stderr = self.enterContext(redirect_stderr(StringIO()))
-        self.enterContext(patch('sb_py_agent.cli.sys.stdin.isatty', return_value=True))
-        self.session = self.enterContext(patch('sb_py_agent.cli.PromptSession')).return_value
-        self.load = self.enterContext(patch('sb_py_agent.cli.AgentConfig.from_file', return_value=AgentConfig()))
-        self.agent_factory = self.enterContext(patch('sb_py_agent.cli.Agent'))
+        self.enterContext(patch('sand_agent.cli.sys.stdin.isatty', return_value=True))
+        self.session = self.enterContext(patch('sand_agent.cli.PromptSession')).return_value
+        self.load = self.enterContext(patch('sand_agent.cli.AgentConfig.from_file', return_value=AgentConfig()))
+        self.agent_factory = self.enterContext(patch('sand_agent.cli.Agent'))
         self.agent = self.agent_factory.return_value.__enter__.return_value
         self.agent.sandbox.run_bash.return_value = SandboxResult(
             output='', exit_code=0, timed_out=False, output_limit_exceeded=False, oom_killed=False,
@@ -40,7 +40,7 @@ class CLITests(CLIFixture):
 
     def test_single_turn(self) -> None:
         self.chat.run.return_value = 'answer'
-        with patch('sys.argv', ['sb-py-agent', '--config', 'custom.json5', 'question']):
+        with patch('sys.argv', ['sandy', '--config', 'custom.json5', 'question']):
             main()
         self.load.assert_called_once_with('custom.json5')
         self.agent_factory.assert_called_once_with(self.load.return_value)
@@ -53,7 +53,7 @@ class CLITests(CLIFixture):
     def test_verbose_enables_intermediate_output(self) -> None:
         self.chat.run.return_value = 'answer'
         for flag in ('-v', '--verbose'):
-            with self.subTest(flag=flag), patch('sys.argv', ['sb-py-agent', flag, 'question']):
+            with self.subTest(flag=flag), patch('sys.argv', ['sandy', flag, 'question']):
                 main()
                 config = self.agent_factory.call_args.args[0]
                 self.assertTrue(config.print_intermediate)
@@ -65,7 +65,7 @@ class CLITests(CLIFixture):
         self.chat.run.return_value = 'answer'
         for effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
             for flags in ([], ['--plain', 'Custom prompt', '--verbose', '--json']):
-                with self.subTest(effort=effort, flags=flags), patch('sys.argv', ['sb-py-agent', f"--reasoning={effort}", *flags, 'question']):
+                with self.subTest(effort=effort, flags=flags), patch('sys.argv', ['sandy', f"--reasoning={effort}", *flags, 'question']):
                     main()
                     config = self.agent_factory.call_args.args[0]
                     self.assertEqual(config.llm, self.load.return_value.llm.model_copy(update={'reasoning_effort': effort}))
@@ -75,13 +75,13 @@ class CLITests(CLIFixture):
     def test_reasoning_configuration_is_preserved_without_override(self) -> None:
         self.load.return_value = AgentConfig(llm=LLMConfig(reasoning_effort='high'))
         self.chat.run.return_value = 'answer'
-        with patch('sys.argv', ['sb-py-agent', 'question']):
+        with patch('sys.argv', ['sandy', 'question']):
             main()
         self.agent_factory.assert_called_once_with(self.load.return_value)
 
     def test_reasoning_rejects_invalid_values(self) -> None:
         for values in ([], [''], ['auto'], ['HIGH'], ['null']):
-            with self.subTest(values=values), patch('sys.argv', ['sb-py-agent', '--reasoning', *values]):
+            with self.subTest(values=values), patch('sys.argv', ['sandy', '--reasoning', *values]):
                 with self.assertRaises(SystemExit) as caught:
                     main()
                 self.assertEqual(caught.exception.code, 2)
@@ -90,7 +90,7 @@ class CLITests(CLIFixture):
 
     def test_plain_overrides_configuration_and_combines_with_verbose(self) -> None:
         self.chat.run.return_value = 'answer'
-        with patch('sys.argv', ['sb-py-agent', '--config', 'custom.json5', '--plain', 'Translate données.', '--verbose', 'question']):
+        with patch('sys.argv', ['sandy', '--config', 'custom.json5', '--plain', 'Translate données.', '--verbose', 'question']):
             main()
         self.load.assert_called_once_with('custom.json5')
         config = self.agent_factory.call_args.args[0]
@@ -107,7 +107,7 @@ class CLITests(CLIFixture):
 
     def test_plain_requires_a_nonempty_system_prompt(self) -> None:
         for values in ([], ['']):
-            with self.subTest(values=values), patch('sys.argv', ['sb-py-agent', '--plain', *values]):
+            with self.subTest(values=values), patch('sys.argv', ['sandy', '--plain', *values]):
                 with self.assertRaises(SystemExit) as caught:
                     main()
                 self.assertEqual(caught.exception.code, 2)
@@ -118,7 +118,7 @@ class CLITests(CLIFixture):
     def test_no_default_tools_interactive_skips_sandbox(self) -> None:
         self.agent.sandbox.run_bash.side_effect = DockerException('Docker unavailable')
         for flags, loaded_config in ((['--plain', 'Custom prompt'], AgentConfig()), ([], AgentConfig(no_default_tools=True))):
-            with self.subTest(flags=flags), patch('sys.argv', ['sb-py-agent', *flags]):
+            with self.subTest(flags=flags), patch('sys.argv', ['sandy', *flags]):
                 self.load.return_value = loaded_config
                 self.chat.run.side_effect = ['one', 'two']
                 self.session.prompt.side_effect = ['first', 'second', EOFError]
@@ -141,7 +141,7 @@ class CLITests(CLIFixture):
                     self.output.truncate()
                     self.chat.run.reset_mock()
                     self.chat.run.return_value = answer
-                    with patch('sys.stdin', StringIO('question')), patch('sys.argv', ['sb-py-agent', '--json', *prompt_args]):
+                    with patch('sys.stdin', StringIO('question')), patch('sys.argv', ['sandy', '--json', *prompt_args]):
                         main()
                     self.chat.run.assert_called_once_with('question', response_format={
                         'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': ['object', 'array']}},
@@ -157,7 +157,7 @@ class CLITests(CLIFixture):
                 for prompt_args in (['question'], []):
                     with self.subTest(flags=flags, prompt_args=prompt_args), patch('sys.stdin', StringIO('question')):
                         self.chat.run.reset_mock()
-                        with patch('sys.argv', ['sb-py-agent', '--schema', str(path), *flags, *prompt_args]):
+                        with patch('sys.argv', ['sandy', '--schema', str(path), *flags, *prompt_args]):
                             main()
                         self.chat.run.assert_called_once_with('question', response_format={
                             'type': 'json_schema', 'json_schema': {
@@ -170,7 +170,7 @@ class CLITests(CLIFixture):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'schema.json'
             for content in (None, b'{', b'[]', b'\xff'):
-                with self.subTest(content=content), patch('sys.argv', ['sb-py-agent', '--schema', str(path), 'question']):
+                with self.subTest(content=content), patch('sys.argv', ['sandy', '--schema', str(path), 'question']):
                     if content is not None:
                         path.write_bytes(content)
                     self.stderr.seek(0)
@@ -185,7 +185,7 @@ class CLITests(CLIFixture):
     def test_interactive_json_format_applies_to_every_turn(self) -> None:
         self.chat.run.side_effect = ['{"answer":1}', '[2,"answer"]']
         self.session.prompt.side_effect = ['first', 'second', EOFError]
-        with patch('sys.argv', ['sb-py-agent', '--json']):
+        with patch('sys.argv', ['sandy', '--json']):
             main()
         self.assertEqual([item.kwargs for item in self.chat.run.call_args_list], [{
             'response_format': {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': ['object', 'array']}}},
@@ -195,7 +195,7 @@ class CLITests(CLIFixture):
     def test_interactive_conversation(self) -> None:
         self.chat.run.side_effect = ['one', 'two']
         self.session.prompt.side_effect = [' ', 'first', 'second', EOFError]
-        with patch('sys.argv', ['sb-py-agent']):
+        with patch('sys.argv', ['sandy']):
             main()
         self.load.assert_called_once_with('config.json5')
         self.assertEqual([call.args for call in self.chat.run.call_args_list], [('first',), ('second',)])
@@ -214,9 +214,9 @@ class CLITests(CLIFixture):
                 self.chat.run.side_effect = ['one', 'two']
                 session = PromptSession[str](input=pipe, output=DummyOutput())
                 with (
-                    patch('sys.argv', ['sb-py-agent']),
-                    patch('sb_py_agent.cli.sys.stdin.isatty', return_value=True),
-                    patch('sb_py_agent.cli.PromptSession', return_value=session) as factory,
+                    patch('sys.argv', ['sandy']),
+                    patch('sand_agent.cli.sys.stdin.isatty', return_value=True),
+                    patch('sand_agent.cli.PromptSession', return_value=session) as factory,
                 ):
                     # Left twice, right once, then insert the missing 's' before the final 't'.
                     pipe.send_text('firt\x1b[D\x1b[D\x1b[Cs\nsecond\n' + exit_key)
@@ -228,7 +228,7 @@ class CLITests(CLIFixture):
 
     def test_interactive_sandbox_unavailable(self) -> None:
         for error in (DockerException('Docker unavailable'), ImageNotFound('Missing image')):
-            with self.subTest(error=error), patch('sys.argv', ['sb-py-agent']):
+            with self.subTest(error=error), patch('sys.argv', ['sandy']):
                 self.agent_factory.reset_mock()
                 self.stderr.seek(0)
                 self.stderr.truncate()
@@ -247,7 +247,7 @@ class CLITests(CLIFixture):
     def test_interactive_sandbox_execution_failure(self) -> None:
         success = self.agent.sandbox.run_bash.return_value
         for failure in ({'exit_code': 1}, {'timed_out': True}, {'output_limit_exceeded': True}, {'oom_killed': True}):
-            with self.subTest(failure=failure), patch('sys.argv', ['sb-py-agent']):
+            with self.subTest(failure=failure), patch('sys.argv', ['sandy']):
                 self.agent_factory.reset_mock()
                 self.agent.sandbox.run_bash.return_value = success.model_copy(update=failure)
                 with self.assertRaises(SystemExit) as caught:
@@ -261,7 +261,7 @@ class CLITests(CLIFixture):
 
     def test_sandbox_check_interrupt(self) -> None:
         self.agent.sandbox.run_bash.side_effect = KeyboardInterrupt
-        with patch('sys.argv', ['sb-py-agent']):
+        with patch('sys.argv', ['sandy']):
             main()
         self.session.prompt.assert_not_called()
         self.agent.new_chat.assert_not_called()
@@ -270,15 +270,15 @@ class CLITests(CLIFixture):
 
     def test_interrupt(self) -> None:
         self.session.prompt.side_effect = KeyboardInterrupt
-        with patch('sys.argv', ['sb-py-agent']):
+        with patch('sys.argv', ['sandy']):
             main()
         self.agent_factory.return_value.__exit__.assert_called_once()
 
     def test_module_entrypoint(self) -> None:
-        with patch('sb_py_agent.cli.main') as entrypoint:
-            runpy.run_module('sb_py_agent')
+        with patch('sand_agent.cli.main') as entrypoint:
+            runpy.run_module('sand_agent')
             entrypoint.assert_not_called()
-            runpy.run_module('sb_py_agent', run_name='__main__')
+            runpy.run_module('sand_agent', run_name='__main__')
         entrypoint.assert_called_once()
 
 
@@ -302,8 +302,8 @@ class TerminalOutputTests(CLIFixture):
                         patch.object(self.stderr, 'isatty', return_value=stderr_tty),
                         patch.object(self.output, 'fileno', return_value=10),
                         patch.object(self.stderr, 'fileno', return_value=11),
-                        patch('sb_py_agent.cli.os.path.samefile', return_value=same_terminal) as samefile,
-                        patch('sys.argv', ['sb-py-agent', *prompt_args]),
+                        patch('sand_agent.cli.os.path.samefile', return_value=same_terminal) as samefile,
+                        patch('sys.argv', ['sandy', *prompt_args]),
                     ):
                         main()
                     expected = '' if intermediate and stdout_tty and stderr_tty and same_terminal else 'answer\n'
@@ -326,8 +326,8 @@ class TerminalOutputTests(CLIFixture):
                         patch.object(self.stderr, 'isatty', return_value=True),
                         patch.object(self.output, 'fileno', side_effect=error if target == 'fileno' else None, return_value=10),
                         patch.object(self.stderr, 'fileno', return_value=11),
-                        patch('sb_py_agent.cli.os.path.samefile', side_effect=error if target == 'samefile' else None),
-                        patch('sys.argv', ['sb-py-agent', 'question']),
+                        patch('sand_agent.cli.os.path.samefile', side_effect=error if target == 'samefile' else None),
+                        patch('sys.argv', ['sandy', 'question']),
                     ):
                         main()
                     self.assertEqual(self.output.getvalue(), 'answer\n')
@@ -339,7 +339,7 @@ class StdinCLITests(CLIFixture):
         prompt = '\nHallo,\n  dies ist ein test.\t \n\n'
         self.chat.run.return_value = 'answer'
         for flags in ([], ['--plain', 'Translate German to English.', '--verbose']):
-            with self.subTest(flags=flags), patch('sys.stdin', StringIO(prompt)), patch('sys.argv', ['sb-py-agent', *flags]):
+            with self.subTest(flags=flags), patch('sys.stdin', StringIO(prompt)), patch('sys.argv', ['sandy', *flags]):
                 self.chat.run.reset_mock()
                 main()
                 self.chat.run.assert_called_once_with(prompt, response_format=omit)
@@ -353,7 +353,7 @@ class StdinCLITests(CLIFixture):
         for prompt in ('question', ''):
             with self.subTest(prompt=prompt), patch('sys.stdin', StringIO('ignored\ninput\n')) as stdin:
                 self.chat.run.reset_mock()
-                with patch('sys.argv', ['sb-py-agent', prompt]):
+                with patch('sys.argv', ['sandy', prompt]):
                     main()
                 self.chat.run.assert_called_once_with(prompt, response_format=omit)
                 self.assertEqual(stdin.tell(), 0)
@@ -361,7 +361,7 @@ class StdinCLITests(CLIFixture):
 
     def test_empty_stdin_is_rejected_before_startup(self) -> None:
         for prompt in ('', ' \t\r\n'):
-            with self.subTest(prompt=prompt), patch('sys.stdin', StringIO(prompt)), patch('sys.argv', ['sb-py-agent']):
+            with self.subTest(prompt=prompt), patch('sys.stdin', StringIO(prompt)), patch('sys.argv', ['sandy']):
                 with self.assertRaises(SystemExit) as caught:
                     main()
                 self.assertEqual(caught.exception.code, 2)
@@ -373,7 +373,7 @@ class StdinCLITests(CLIFixture):
     def test_stdin_read_errors_are_reported_before_startup(self) -> None:
         for error in (OSError('Cannot read'), UnicodeError('Cannot decode')):
             with self.subTest(error=error), patch('sys.stdin', StringIO()) as stdin:
-                with patch.object(stdin, 'read', side_effect=error), patch('sys.argv', ['sb-py-agent']):
+                with patch.object(stdin, 'read', side_effect=error), patch('sys.argv', ['sandy']):
                     with self.assertRaises(SystemExit) as caught:
                         main()
                 self.assertEqual(caught.exception.code, 2)

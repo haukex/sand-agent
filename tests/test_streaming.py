@@ -10,8 +10,8 @@ import httpx2
 from openai.lib.streaming.chat import ChatCompletionStream
 from termcolor import can_colorize
 
-from sb_py_agent import Agent, AgentError
-from sb_py_agent.cli import main
+from sand_agent import Agent, AgentError
+from sand_agent.cli import main
 from .test_agent import completion
 from .test_output import OutputFixture, stream_response
 
@@ -183,9 +183,9 @@ class StreamingCLIOutputTests(OutputFixture):
                     os.fdopen(slave, 'w', encoding='utf-8') as terminal,
                     redirect_stdout(terminal), redirect_stderr(terminal),
                     patch.dict('os.environ', {'NO_COLOR': '1'}, clear=True),
-                    patch('sb_py_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
-                    patch('sb_py_agent.cli.Agent', return_value=agent),
-                    patch('sys.argv', ['sb-py-agent', '--verbose', 'question']),
+                    patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
+                    patch('sand_agent.cli.Agent', return_value=agent),
+                    patch('sys.argv', ['sandy', '--verbose', 'question']),
                 ):
                     main()
                     terminal.flush()
@@ -199,9 +199,9 @@ class StreamingCLIOutputTests(OutputFixture):
     def test_redirected_stdout_gets_final_answer_while_stderr_streams(self) -> None:
         self.responses.append(stream_response({'reasoning_content': 'Thinking'}, {'content': 'answer'}))
         with (
-            patch('sb_py_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
-            patch('sb_py_agent.cli.Agent', return_value=self.agent),
-            patch('sys.argv', ['sb-py-agent', '--verbose', 'question']),
+            patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
+            patch('sand_agent.cli.Agent', return_value=self.agent),
+            patch('sys.argv', ['sandy', '--verbose', 'question']),
         ):
             main()
         self.assertEqual(self.stdout.getvalue(), 'answer\n')

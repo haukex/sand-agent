@@ -4,7 +4,7 @@
 # This file is based on https://github.com/haukex/my-py-template/blob/main/Makefile
 
 # Adapt these variables for this project:
-py_code_locs = sb_py_agent tests
+py_code_locs = sand_agent tests
 # Hint: $(filter-out whatever,$(py_code_locs))
 perm_checks = ./* .gitignore .vscode
 

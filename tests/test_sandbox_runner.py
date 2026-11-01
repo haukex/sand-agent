@@ -15,7 +15,7 @@ from requests import Response
 from requests.exceptions import ReadTimeout
 from urllib3.exceptions import ProtocolError
 
-from sb_py_agent import SandboxConfig, SandboxResult, SandboxRunner
+from sand_agent import SandboxConfig, SandboxResult, SandboxRunner
 
 # spell: ignore Bxxx healthcheck ijklmnop memswap nofile qrstuvwx rprivate ulimits
 
@@ -28,9 +28,9 @@ class SandboxFixture(unittest.TestCase):
         self.runner = SandboxRunner(self.config)
         self.docker = MagicMock(spec=DockerClient)
         self.docker.api = MagicMock(spec=APIClient)
-        self.enterContext(patch('sb_py_agent.sandbox_runner.docker.from_env', return_value=self.docker))
-        self.enterContext(patch('sb_py_agent.sandbox_runner.os.getuid', return_value=1000))
-        self.enterContext(patch('sb_py_agent.sandbox_runner.os.getgid', return_value=1001))
+        self.enterContext(patch('sand_agent.sandbox_runner.docker.from_env', return_value=self.docker))
+        self.enterContext(patch('sand_agent.sandbox_runner.os.getuid', return_value=1000))
+        self.enterContext(patch('sand_agent.sandbox_runner.os.getgid', return_value=1001))
         self.docker.info.return_value = dict.fromkeys(('MemoryLimit', 'SwapLimit', 'PidsLimit', 'CpuCfsPeriod', 'CpuCfsQuota'), True)
         self.docker.images.get.return_value.id = 'sha256:immutable'
         self.docker.images.get.return_value.attrs = {'Config': {}}
@@ -63,7 +63,7 @@ class SandboxRunnerTests(SandboxFixture):
         self.addCleanup(client.close)
         error = ReadTimeout('inspection failed after creation')
         with (
-            patch('sb_py_agent.sandbox_runner.docker.from_env', return_value=client),
+            patch('sand_agent.sandbox_runner.docker.from_env', return_value=client),
             patch.object(client.api, 'info', return_value=self.docker.info.return_value),
             patch.object(client.api, 'inspect_image', return_value={'Id': 'sha256:immutable', 'Config': {}}),
             patch.object(client.api, 'create_container', return_value={'Id': 'created-container', 'Warnings': None}) as create,
@@ -147,7 +147,7 @@ class SandboxRunnerTests(SandboxFixture):
         path.touch()
         with self.assertRaisesRegex(ValueError, 'existing directory'):
             SandboxRunner(SandboxConfig(workdir=path)).run_py('pass')
-        with patch('sb_py_agent.sandbox_runner.os.getuid', return_value=0), self.assertRaisesRegex(RuntimeError, 'non-root'):
+        with patch('sand_agent.sandbox_runner.os.getuid', return_value=0), self.assertRaisesRegex(RuntimeError, 'non-root'):
             self.runner.run_py('pass')
         self.docker.info.assert_not_called()
 
@@ -249,7 +249,7 @@ class OutputTests(SandboxFixture):
     def test_exited_output_overflow_stops_before_drain_timeout(self) -> None:
         # Leave a partial frame and unread output beyond the cap; draining it would exhaust the deadline.
         self.stream.read.side_effect = [struct.pack('>BxxxI', 1, 32) + b'abcdefgh', b'ijklmnop', b'qrstuvwx', b'yz012345', b'']
-        with patch('sb_py_agent.sandbox_runner.time.monotonic', side_effect=[0.0, 0.0, 0.0, 0.5, 1.0]):
+        with patch('sand_agent.sandbox_runner.time.monotonic', side_effect=[0.0, 0.0, 0.0, 0.5, 1.0]):
             result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=4, docker_timeout=1)).run_py('pass')
         self.assertEqual(result, SandboxResult(
             output='abcd', exit_code=0, timed_out=False, output_limit_exceeded=True, oom_killed=False,
@@ -292,7 +292,7 @@ class OutputTests(SandboxFixture):
     def test_timeout_kills(self) -> None:
         self.container.attrs['State'].update(Status='running', ExitCode=137)
         self.container.kill.side_effect = lambda: self.container.attrs['State'].update(Status='exited')
-        with patch('sb_py_agent.sandbox_runner.time.monotonic', return_value=0.0) as monotonic:
+        with patch('sand_agent.sandbox_runner.time.monotonic', return_value=0.0) as monotonic:
             self.container.start.side_effect = partial(setattr, monotonic, 'return_value', 31.0)
             result = self.runner.run_py('pass')
         self.assertTrue(result.timed_out)
@@ -324,7 +324,7 @@ class OutputTests(SandboxFixture):
                     self.container.attrs['State'].update(Status='exited')
                     raise APIError('already stopped', response=error_response)
                 self.container.kill.side_effect = exit_before_kill
-                with patch('sb_py_agent.sandbox_runner.time.monotonic', return_value=0.0) as monotonic:
+                with patch('sand_agent.sandbox_runner.time.monotonic', return_value=0.0) as monotonic:
                     if not overflow:
                         self.container.start.side_effect = partial(setattr, monotonic, 'return_value', 31.0)
                     else:
@@ -343,7 +343,7 @@ class OutputTests(SandboxFixture):
                 response = Response()
                 response.status_code = status
                 self.container.kill.side_effect = APIError('kill failed', response=response, explanation='kill failed')
-                with patch('sb_py_agent.sandbox_runner.time.monotonic', return_value=0.0) as monotonic:
+                with patch('sand_agent.sandbox_runner.time.monotonic', return_value=0.0) as monotonic:
                     self.container.start.side_effect = partial(setattr, monotonic, 'return_value', 31.0)
                     with self.assertRaisesRegex(APIError, 'kill failed'):
                         self.runner.run_py('pass')
@@ -366,7 +366,7 @@ class OutputTests(SandboxFixture):
     def test_stalled_output_is_closed_on_drain_timeout(self) -> None:
         self.set_output(b'', close_writer=False)
         runner = SandboxRunner(SandboxConfig(workdir=self.workdir, docker_timeout=1))
-        with patch('sb_py_agent.sandbox_runner.time.monotonic', side_effect=[0.0, 0.0, 0.0, 2.0]):
+        with patch('sand_agent.sandbox_runner.time.monotonic', side_effect=[0.0, 0.0, 0.0, 2.0]):
             with self.assertRaisesRegex(RuntimeError, 'output stream did not close'):
                 runner.run_py('pass')
         self.stream.close.assert_called_once()
@@ -393,7 +393,7 @@ class OutputTests(SandboxFixture):
                 method.side_effect = None
 
     def test_registration_failure_closes_stream(self) -> None:
-        with patch('sb_py_agent.sandbox_runner.select.poll') as poll:
+        with patch('sand_agent.sandbox_runner.select.poll') as poll:
             poll.return_value.register.side_effect = OSError('cannot poll stream')
             with self.assertRaisesRegex(OSError, 'cannot poll stream'):
                 self.runner.run_py('pass')

@@ -1,5 +1,5 @@
-Sandboxed Python AI Agent
-=========================
+AI Agent with Sandbox Support
+=============================
 
 This repository is largely AI-generated.
 
@@ -22,7 +22,7 @@ python -m pip install -e .
 cp config.example.json5 config.json5
 mkdir -p ~/llm-work
 docker pull python:3.13-trixie
-python -m sb_py_agent --config config.json5 'List the files in /work.'
+python -m sand_agent --config config.json5 'List the files in /work.'
 ```
 
 Edit `config.json5` to set the server URL, model, API key, workspace, image, and
@@ -31,14 +31,14 @@ runtime. The image must contain Python and Bash; the runner only uses images alr
 instead of `llm.api_key`. A missing variable fails at agent construction. Local
 `config.json5` and `work/` are ignored by Git.
 
-The same command is installed as `sb-py-agent`. With no positional prompt, redirected
+The same command is installed as `sandy`. With no positional prompt, redirected
 or piped stdin is read until EOF and sent as one prompt, preserving whitespace and
 line breaks. Empty or whitespace-only input is rejected. A positional prompt takes
 precedence and leaves stdin unread:
 
 ```sh
-sb-py-agent < prompt.txt
-printf 'Hallo,\ndies ist ein test.\n' | sb-py-agent --plain 'Translate German to English.'
+sandy < prompt.txt
+printf 'Hallo,\ndies ist ein test.\n' | sandy --plain 'Translate German to English.'
 ```
 
 Omit the prompt with stdin connected to a terminal to start an interactive
@@ -56,8 +56,8 @@ Omit the positional question with stdin connected to a terminal to start an
 interactive plain conversation:
 
 ```sh
-sb-py-agent --plain 'You are a concise translator.' 'Translate hello into German.'
-sb-py-agent --plain 'You are a concise translator.'
+sandy --plain 'You are a concise translator.' 'Translate hello into German.'
+sandy --plain 'You are a concise translator.'
 ```
 
 `--plain` can be combined with `--verbose`, `--json`, or `--schema`.
@@ -100,7 +100,7 @@ Add `-v` / `--verbose` to stream reasoning and assistant text and display inject
 prompts, tool names, code, Bash stdin, and tool results as the agent works:
 
 ```sh
-sb-py-agent --verbose --config config.json5 'List the files in /work.'
+sandy --verbose --config config.json5 'List the files in /work.'
 ```
 
 The transcript goes to stderr, including injected prompts, text accompanying tool
@@ -131,7 +131,7 @@ applies to single commands and interactive conversations. Redirected stdout alwa
 receives the complete answer, even while the transcript streams to stderr:
 
 ```sh
-sb-py-agent --verbose 'Explain the calculation.' > answer.txt
+sandy --verbose 'Explain the calculation.' > answer.txt
 ```
 
 `ChatSession.run()` and `Agent.ask()` always return their final string or parsed
@@ -144,8 +144,8 @@ Use `--schema FILE` to load a UTF-8 JSON Schema object for the final response, o
 precedence when both are given. The format applies to every turn in interactive mode.
 
 ```sh
-sb-py-agent --json 'List the workspace files as JSON.'
-sb-py-agent --schema answer.schema.json 'Calculate the total.'
+sandy --json 'List the workspace files as JSON.'
+sandy --schema answer.schema.json 'Calculate the total.'
 ```
 
 The schema file contains the schema itself, such as
@@ -158,7 +158,7 @@ supported features depend on the configured model/server; see the
 [OpenAI Structured Outputs documentation](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=chat).
 
 ```python
-from sb_py_agent import Agent, AgentConfig
+from sand_agent import Agent, AgentConfig
 
 with Agent(AgentConfig.from_file('config.json5')) as agent:
     chat = agent.new_chat()
@@ -196,7 +196,7 @@ use `ConfigDict(extra='forbid', strict=True)` to reject extra arguments and coer
 
 ```python
 from pydantic import BaseModel, ConfigDict
-from sb_py_agent import Agent, AgentConfig, FunctionTool, ToolError
+from sand_agent import Agent, AgentConfig, FunctionTool, ToolError
 
 class LookupArgs(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)

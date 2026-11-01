@@ -13,7 +13,7 @@ from unittest.mock import patch
 import docker
 from docker.models.containers import Container
 
-from sb_py_agent import Agent, AgentConfig, SandboxConfig, SandboxRunner
+from sand_agent import Agent, AgentConfig, SandboxConfig, SandboxRunner
 from .test_agent import completion, tool_call
 
 # spell: ignore DGRAM EMFILE ENETUNREACH ENOSPC EROFS NOFILE Privs RDONLY RLIMIT getrlimit waitpid
@@ -22,7 +22,7 @@ class DockerFixture(unittest.TestCase):
 
     def setUp(self) -> None:
         # Pylint does not recognize that TestCase.enterContext registers cleanup, including on setup failure.
-        self.workdir = Path(self.enterContext(TemporaryDirectory(prefix='sb-py-agent-')))  # pylint: disable=consider-using-with
+        self.workdir = Path(self.enterContext(TemporaryDirectory(prefix='sandy-')))  # pylint: disable=consider-using-with
         self.config = SandboxConfig(workdir=self.workdir)
         self.runner = SandboxRunner(self.config)
         self.docker = docker.from_env()
@@ -79,7 +79,7 @@ class DockerTests(DockerFixture):
         self.assertEqual(result.output, 'external network blocked\n')
 
     def test_host_files_not_mounted(self) -> None:
-        with TemporaryDirectory(prefix='sb-py-agent-private-') as private:
+        with TemporaryDirectory(prefix='sandy-private-') as private:
             private_file = Path(private) / 'private.txt'
             private_file.write_text('host-only data', encoding='utf-8')
             (self.workdir / 'shared.txt').write_text('shared data', encoding='utf-8')

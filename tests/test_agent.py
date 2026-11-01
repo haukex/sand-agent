@@ -11,7 +11,7 @@ from openai import OpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionMessageCustomToolCall, ChatCompletionMessageFunctionToolCall
 from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCallUnion
 
-from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult, SandboxRunner, ToolError
+from sand_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult, SandboxRunner, ToolError
 
 # spell: ignore ELOOP mkfifo
 
@@ -197,7 +197,7 @@ class AgentTests(AgentFixture):
 
     def test_owned_client_configuration_and_cleanup(self) -> None:
         config = AgentConfig.model_validate({'llm': {'base_url': 'http://example.test/v1', 'api_key': 'secret', 'timeout': 5}})
-        with patch('sb_py_agent.agent.OpenAI') as constructor:
+        with patch('sand_agent.agent.OpenAI') as constructor:
             with Agent(config) as agent:
                 constructor.assert_called_once_with(base_url='http://example.test/v1', api_key='secret', timeout=5.0, max_retries=0)
                 self.assertFalse(agent.closed)
@@ -208,8 +208,8 @@ class AgentTests(AgentFixture):
                 self.enterContext(agent)
 
     def test_environment_key_and_borrowed_client(self) -> None:
-        config = AgentConfig.model_validate({'llm': {'api_key_env': 'SB_AGENT_TEST_KEY'}, 'sandbox': {'workdir': str(self.workdir)}})
-        with patch.dict(os.environ, {'SB_AGENT_TEST_KEY': 'env-secret'}), patch('sb_py_agent.agent.OpenAI') as constructor:
+        config = AgentConfig.model_validate({'llm': {'api_key_env': 'SAND_AGENT_TEST_KEY'}, 'sandbox': {'workdir': str(self.workdir)}})
+        with patch.dict(os.environ, {'SAND_AGENT_TEST_KEY': 'env-secret'}), patch('sand_agent.agent.OpenAI') as constructor:
             with Agent(config):
                 self.assertEqual(constructor.call_args.kwargs['api_key'], 'env-secret')
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(KeyError):
@@ -234,7 +234,7 @@ class WorkspaceInstructionTests(AgentFixture):
         agent = Agent(AgentConfig(no_default_tools=True), client=self.client, sandbox=self.agent.sandbox)
         self.assertEqual(agent.config.system_prompt, AgentConfig().system_prompt)
         self.create.return_value = completion('answer')
-        with patch('sb_py_agent.agent.os.open', side_effect=AssertionError('Workspace must not be read')) as open_file:
+        with patch('sand_agent.agent.os.open', side_effect=AssertionError('Workspace must not be read')) as open_file:
             chat = agent.new_chat(system_prompt='Custom system instructions')
             self.assertEqual(chat.run('question'), 'answer')
             self.assertEqual(chat.messages[:2], [
@@ -326,7 +326,7 @@ class WorkspaceInstructionTests(AgentFixture):
         path.write_bytes(b'\xff')
         with self.assertRaises(UnicodeDecodeError):
             self.agent.new_chat()
-        with patch('sb_py_agent.agent.os.open', side_effect=PermissionError('Cannot read AGENTS.md')):
+        with patch('sand_agent.agent.os.open', side_effect=PermissionError('Cannot read AGENTS.md')):
             with self.assertRaises(PermissionError):
                 self.agent.new_chat()
         self.create.assert_not_called()

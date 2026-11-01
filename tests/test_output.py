@@ -14,7 +14,7 @@ from openai.types.chat import ChatCompletion
 from openai.types.chat.completion_create_params import ResponseFormat
 from termcolor import can_colorize
 
-from sb_py_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult
+from sand_agent import Agent, AgentConfig, AgentError, SandboxConfig, SandboxResult
 from .test_agent import RESULT, completion, tool_call
 
 # spell: ignore mexit

@@ -9,8 +9,8 @@ from openai.types.chat import ChatCompletionMessageFunctionToolCall
 from openai.types.chat.completion_create_params import ResponseFormat
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from sb_py_agent import Agent, AgentConfig, AgentError, FunctionTool, ToolError
-from sb_py_agent.agent import PythonArguments
+from sand_agent import Agent, AgentConfig, AgentError, FunctionTool, ToolError
+from sand_agent.agent import PythonArguments
 from .test_agent import RESULT, AgentFixture, completion, tool_call
 from .test_output import OutputFixture
 
@@ -117,7 +117,7 @@ class CustomToolAgentTests(AgentFixture):
     def test_duplicate_names_are_rejected_before_client_creation(self) -> None:
         for no_default_tools, names in ((False, ('python',)), (False, ('bash',)),
                 (False, ('lookup', 'lookup')), (True, ('lookup', 'lookup'))):
-            with self.subTest(no_default_tools=no_default_tools, names=names), patch('sb_py_agent.agent.OpenAI') as client:
+            with self.subTest(no_default_tools=no_default_tools, names=names), patch('sand_agent.agent.OpenAI') as client:
                 with self.assertRaisesRegex(ValueError, f"Duplicate tool name: {names[-1]}"):
                     Agent(AgentConfig(no_default_tools=no_default_tools), tools=(
                         FunctionTool(name=name, description='', arguments=LookupArguments, handler=lambda args: args.key)
@@ -159,7 +159,7 @@ class CustomToolAgentTests(AgentFixture):
         (self.workdir / 'AGENTS.md').write_text('Workspace instructions', encoding='utf-8')
         agent = Agent(AgentConfig(no_default_tools=True), client=self.client, sandbox=self.agent.sandbox, tools=[LOOKUP_TOOL])
         self.create.side_effect = [completion(calls=[lookup_call()]), completion('done')]
-        with patch('sb_py_agent.agent.os.open', side_effect=AssertionError('Workspace must not be read')) as open_file:
+        with patch('sand_agent.agent.os.open', side_effect=AssertionError('Workspace must not be read')) as open_file:
             chat = agent.new_chat()
             self.assertEqual(chat.messages, [{'role': 'system', 'content': AgentConfig().system_prompt}])
             self.assertEqual(chat.run('question'), 'done')

@@ -6,9 +6,9 @@ from unittest.mock import MagicMock, call, patch
 
 from docker.errors import APIError
 
-from sb_py_agent import Agent, AgentConfig, SandboxConfig, SandboxRunner, ToolError
+from sand_agent import Agent, AgentConfig, SandboxConfig, SandboxRunner, ToolError
 # Exercise the private transport directly to test partial writes and shutdown failures without Docker.
-from sb_py_agent.sandbox_runner import _AttachedOutput  # pyright: ignore[reportPrivateUsage]
+from sand_agent.sandbox_runner import _AttachedOutput  # pyright: ignore[reportPrivateUsage]
 from .test_agent import RESULT, AgentFixture, completion, tool_call
 from .test_docker import DockerFixture
 from .test_sandbox_runner import SandboxFixture

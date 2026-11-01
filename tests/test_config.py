@@ -4,7 +4,7 @@ import unittest
 
 from pydantic import ValidationError
 
-from sb_py_agent import AgentConfig, LLMConfig, SandboxConfig
+from sand_agent import AgentConfig, LLMConfig, SandboxConfig
 
 
 class ConfigTests(unittest.TestCase):

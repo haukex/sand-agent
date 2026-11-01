@@ -221,7 +221,7 @@ class SandboxRunner:
             if image.attrs.get('Config', {}).get('Volumes'):
                 raise RuntimeError('Sandbox image must not declare VOLUME paths')
             # The SDK inspects after creation; keep a cleanup target even if that inspection fails.
-            container_name = f"sb-py-agent-{uuid4().hex}"
+            container_name = f"sandy-{uuid4().hex}"
             container = client.containers.create(
                 image=image.id,
                 name=container_name,

@@ -9,7 +9,7 @@ from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.completion_create_params import ResponseFormat
 from pydantic import BaseModel
 
-from sb_py_agent import Agent, AgentConfig, AgentError, LLMConfig
+from sand_agent import Agent, AgentConfig, AgentError, LLMConfig
 from .test_agent import RESULT, completion, tool_call
 from .test_output import OutputFixture
 

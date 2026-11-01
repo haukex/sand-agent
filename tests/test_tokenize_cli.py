@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 import httpx2
 from openai import APIStatusError, OpenAI
 
-from sb_py_agent.config import AgentConfig
-from sb_py_agent.tokenize_cli import main
+from sand_agent.config import AgentConfig
+from sand_agent.tokenize_cli import main
 
 
 class TokenizeCLITests(unittest.TestCase):
@@ -20,10 +20,10 @@ class TokenizeCLITests(unittest.TestCase):
         for content, tokens in (('  données\nsecond line\n\n', [1, 2, 3]), ('', [])):
             with self.subTest(content=content), patch('sys.argv', ['count-tokens']), patch('sys.stdin', StringIO(content)), \
                     redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as stderr, \
-                    patch('sb_py_agent.tokenize_cli.AgentConfig.from_file', return_value=AgentConfig()) as load, \
+                    patch('sand_agent.tokenize_cli.AgentConfig.from_file', return_value=AgentConfig()) as load, \
                     httpx2.Client(transport=httpx2.MockTransport(
                         lambda _request, tokens=tokens: httpx2.Response(200, json={'tokens': tokens}))) as http_client, \
-                    patch('sb_py_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \
+                    patch('sand_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \
                     patch.object(http_client, 'send', wraps=http_client.send) as send:
                 main()
                 load.assert_called_once_with('config.json5')
@@ -55,7 +55,7 @@ class TokenizeCLITests(unittest.TestCase):
                     redirect_stdout(StringIO()) as output, \
                     httpx2.Client(transport=httpx2.MockTransport(Mock(side_effect=[
                         httpx2.Response(500, json={'error': 'temporary failure'}), httpx2.Response(200, json={'tokens': [11, 22]}),
-                    ]))) as http_client, patch('sb_py_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \
+                    ]))) as http_client, patch('sand_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \
                     patch.object(http_client, 'send', wraps=http_client.send) as send, patch('openai._base_client.time.sleep'):
                 main()
                 self.assertEqual(send.call_count, 2)
@@ -78,7 +78,7 @@ class TokenizeCLITests(unittest.TestCase):
             with patch('sys.argv', ['count-tokens', '--config', str(config)]), patch('sys.stdin', StringIO('input')), \
                     redirect_stdout(StringIO()) as output, httpx2.Client(transport=httpx2.MockTransport(
                         lambda _request: httpx2.Response(500, json={'error': 'server error'}))) as http_client, \
-                    patch('sb_py_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \
+                    patch('sand_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \
                     patch.object(http_client, 'send', wraps=http_client.send) as send:
                 with self.assertRaises(APIStatusError) as caught:
                     main()
