@@ -10,3 +10,4 @@ htmlcov/
 /.tmp_pyright_config-*.json
 /config.json5
 /work/
+/build/
