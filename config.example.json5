@@ -17,6 +17,7 @@
   },
   sandbox: {
     // Paths are relative to this configuration file. `~` is supported. Create this directory before running tools.
+    // --workdir overrides this value; CLI paths are relative to the current directory.
     workdir: '~/llm-work',
     // Must already be installed in the Docker daemon; the runner never pulls images.
     image: 'python:3.13-trixie',

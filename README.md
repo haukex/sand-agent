@@ -31,6 +31,10 @@ runtime. The image must contain Python and Bash; the runner only uses images alr
 instead of `llm.api_key`. A missing variable fails at agent construction. Local
 `config.json5` and `work/` are ignored by Git.
 
+Use `--workdir DIR` to override `sandbox.workdir` for one invocation, for example
+`sandy --workdir ./work 'List the files in /work.'`. Relative paths passed to
+`--workdir` are resolved against the current directory, and `~` is expanded.
+
 The same command is installed as `sandy`. With no positional prompt, redirected
 or piped stdin is read until EOF and sent as one prompt, preserving whitespace and
 line breaks. Empty or whitespace-only input is rejected. A positional prompt takes
