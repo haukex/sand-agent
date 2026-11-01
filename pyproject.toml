@@ -28,6 +28,7 @@ dependencies = [
     "docker == 7.2.0",
     "termcolor == 3.3.0",
     "prompt-toolkit == 3.0.53",
+    "platformdirs == 4.14.3",
 ]
 [dependency-groups]
 dev = [

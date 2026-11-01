@@ -25,11 +25,20 @@ docker pull python:3.13-trixie
 python -m sand_agent --config config.json5 'List the files in /work.'
 ```
 
+Both `sandy` and `count-tokens` use these default configuration paths:
+
+- Linux/WSL: `~/.config/sand-agent/sandy.config.json5`, or
+  `$XDG_CONFIG_HOME/sand-agent/sandy.config.json5` when `XDG_CONFIG_HOME` is set.
+- Windows: `%LOCALAPPDATA%\sand-agent\sandy.config.json5`.
+
+Use `--config FILE` to select another configuration file. The examples use
+`--config config.json5` to load `config.json5` from the current directory.
+`--help` shows the resolved default path.
+
 Edit `config.json5` to set the server URL, model, API key, workspace, image, and
 runtime. The image must contain Python and Bash; the runner only uses images already installed in Docker. Set
 `llm.api_key_env` to an environment variable name to read a key from that variable
-instead of `llm.api_key`. A missing variable fails at agent construction. Local
-`config.json5` and `work/` are ignored by Git.
+instead of `llm.api_key`. A missing variable fails at agent construction.
 
 Use `--workdir DIR` to override `sandbox.workdir` for one invocation, for example
 `sandy --workdir ./work 'List the files in /work.'`. Relative paths passed to

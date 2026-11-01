@@ -16,7 +16,7 @@ from termcolor import can_colorize
 from sand_agent import AgentConfig, LLMConfig, SandboxConfig, SandboxResult
 from sand_agent.cli import main
 
-# spell: ignore firt
+# spell: ignore firt appauthor
 
 class CLIFixture(unittest.TestCase):
 
@@ -195,9 +195,10 @@ class CLITests(CLIFixture):
     def test_interactive_conversation(self) -> None:
         self.chat.run.side_effect = ['one', 'two']
         self.session.prompt.side_effect = [' ', 'first', 'second', EOFError]
-        with patch('sys.argv', ['sandy']):
+        with patch('sys.argv', ['sandy']), patch('sand_agent.cli.user_config_path', return_value=Path('/user-config/sand-agent')) as config_path:
             main()
-        self.load.assert_called_once_with('config.json5')
+        config_path.assert_called_once_with('sand-agent', appauthor=False)
+        self.load.assert_called_once_with(Path('/user-config/sand-agent/sandy.config.json5'))
         self.assertEqual([call.args for call in self.chat.run.call_args_list], [('first',), ('second',)])
         self.agent.sandbox.run_bash.assert_called_once_with("python -c 'pass'")
         self.assertEqual(self.agent.mock_calls[0], call.sandbox.run_bash("python -c 'pass'"))

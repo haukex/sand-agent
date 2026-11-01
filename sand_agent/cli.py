@@ -7,6 +7,7 @@ import sys
 
 from openai import Omit, omit
 from openai.types.chat.completion_create_params import ResponseFormat
+from platformdirs import user_config_path
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import ANSI
 from pydantic import TypeAdapter
@@ -15,7 +16,7 @@ from ._output import colored, cprint
 from .agent import Agent, ChatSession
 from .config import AgentConfig
 
-# spell: ignore cprint
+# spell: ignore cprint appauthor
 
 def _print_answer(answer :str, chat :ChatSession, *, print_intermediate :bool) -> None:
     if print_intermediate and sys.stdout.isatty() and sys.stderr.isatty():
@@ -30,7 +31,8 @@ def _print_answer(answer :str, chat :ChatSession, *, print_intermediate :bool) -
 
 def main() -> None:
     parser = argparse.ArgumentParser(description='Chat with an LLM that can execute sandboxed Python and Bash.')
-    parser.add_argument('--config', default='config.json5', help='JSON5 configuration file (default: config.json5)')
+    parser.add_argument('--config', default=user_config_path('sand-agent', appauthor=False) / 'sandy.config.json5',
+        help='JSON5 configuration file (default: %(default)s)')
     parser.add_argument('--workdir', type=Path, metavar='DIR',
         help='Override sandbox.workdir (relative to the current directory; ~ is expanded)')
     parser.add_argument('--reasoning', choices=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),

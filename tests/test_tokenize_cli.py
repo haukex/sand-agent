@@ -10,36 +10,38 @@ from unittest.mock import Mock, patch
 import httpx2
 from openai import APIStatusError, OpenAI
 
-from sand_agent.config import AgentConfig
 from sand_agent.tokenize_cli import main
 
+# spell: ignore appauthor
 
 class TokenizeCLITests(unittest.TestCase):
 
     def test_stdin_and_default_config(self) -> None:
-        for content, tokens in (('  données\nsecond line\n\n', [1, 2, 3]), ('', [])):
-            with self.subTest(content=content), patch('sys.argv', ['count-tokens']), patch('sys.stdin', StringIO(content)), \
-                    redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as stderr, \
-                    patch('sand_agent.tokenize_cli.AgentConfig.from_file', return_value=AgentConfig()) as load, \
-                    httpx2.Client(transport=httpx2.MockTransport(
-                        lambda _request, tokens=tokens: httpx2.Response(200, json={'tokens': tokens}))) as http_client, \
-                    patch('sand_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \
-                    patch.object(http_client, 'send', wraps=http_client.send) as send:
-                main()
-                load.assert_called_once_with('config.json5')
-                send.assert_called_once()
-                request = send.call_args.args[0]
-                self.assertEqual(str(request.url), 'http://localhost:8000/tokenize')
-                self.assertEqual(request.method, 'POST')
-                self.assertEqual(request.headers['content-type'], 'application/json')
-                self.assertEqual(request.headers['authorization'], 'Bearer local')
-                self.assertEqual(json.loads(request.content), {
-                    'model': 'gemma-4-26b-a4b', 'content': content, 'add_special': False, 'parse_special': False,
-                })
-                self.assertEqual(request.extensions['timeout'], {'connect': 120.0, 'read': 120.0, 'write': 120.0, 'pool': 120.0})
-                self.assertEqual(output.getvalue(), f"{len(tokens)}\n")
-                self.assertEqual(stderr.getvalue(), '')
-                self.assertTrue(http_client.is_closed)
+        with TemporaryDirectory() as directory:
+            (Path(directory) / 'sandy.config.json5').write_text('{}', encoding='utf-8')
+            for content, tokens in (('  données\nsecond line\n\n', [1, 2, 3]), ('', [])):
+                with self.subTest(content=content), patch('sys.argv', ['count-tokens']), patch('sys.stdin', StringIO(content)), \
+                        redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as stderr, \
+                        patch('sand_agent.tokenize_cli.user_config_path', return_value=Path(directory)) as config_path, \
+                        httpx2.Client(transport=httpx2.MockTransport(
+                            lambda _request, tokens=tokens: httpx2.Response(200, json={'tokens': tokens}))) as http_client, \
+                        patch('sand_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \
+                        patch.object(http_client, 'send', wraps=http_client.send) as send:
+                    main()
+                    config_path.assert_called_once_with('sand-agent', appauthor=False)
+                    send.assert_called_once()
+                    request = send.call_args.args[0]
+                    self.assertEqual(str(request.url), 'http://localhost:8000/tokenize')
+                    self.assertEqual(request.method, 'POST')
+                    self.assertEqual(request.headers['content-type'], 'application/json')
+                    self.assertEqual(request.headers['authorization'], 'Bearer local')
+                    self.assertEqual(json.loads(request.content), {
+                        'model': 'gemma-4-26b-a4b', 'content': content, 'add_special': False, 'parse_special': False,
+                    })
+                    self.assertEqual(request.extensions['timeout'], {'connect': 120.0, 'read': 120.0, 'write': 120.0, 'pool': 120.0})
+                    self.assertEqual(output.getvalue(), f"{len(tokens)}\n")
+                    self.assertEqual(stderr.getvalue(), '')
+                    self.assertTrue(http_client.is_closed)
 
     def test_files_stdin_and_custom_config_with_retries(self) -> None:
         with TemporaryDirectory() as directory:

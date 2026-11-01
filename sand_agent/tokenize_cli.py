@@ -5,13 +5,16 @@ import fileinput
 import os
 
 from openai import OpenAI
+from platformdirs import user_config_path
 
 from .config import AgentConfig
 
+# spell: ignore appauthor
 
 def main() -> None:
     parser = argparse.ArgumentParser(description='Count tokens in text using the configured server.')
-    parser.add_argument('--config', default='config.json5', help='JSON5 configuration file (default: config.json5)')
+    parser.add_argument('--config', default=user_config_path('sand-agent', appauthor=False) / 'sandy.config.json5',
+        help='JSON5 configuration file (default: %(default)s)')
     parser.add_argument('files', nargs='*', help='UTF-8 input files (default: stdin; use - for stdin)')
     args = parser.parse_args()
     config = AgentConfig.from_file(args.config).llm
