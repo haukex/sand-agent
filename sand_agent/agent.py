@@ -125,12 +125,14 @@ class Agent:
         self._tools :dict[str, FunctionTool] = {} if config.no_default_tools else {
             tool.name: tool for tool in (
                 FunctionTool(name='python', arguments=PythonArguments, handler=self._run_code,
-                    description='Run Python in /work. Files there persist; variables and imports reset each call. '
-                        'Use print() for output. No external network.'),
+                    description='Run Python code in /work. Each call uses a fresh sandbox; *only* files in /work persist. '
+                        'The sole argument, "code", is passed to `python -c`. No external network; CPU and memory resources are restricted. '
+                        'Use `print()` for output. The "output" field will contain combined stdout and stderr.'),
                 FunctionTool(name='bash', arguments=BashArguments, handler=self._run_code,
-                    description='Run Bash code in /work. Files persist; shell state resets each call. '
-                        'Stdin is literal text followed by EOF; use an empty string for none. '
-                        'Use `set -euo pipefail` for substantial scripts. No external network.'),
+                    description='Run Bash code in /work. Each call uses a fresh sandbox; *only* files in /work persist. '
+                        'Arguments are "code" and "stdin". "code" is passed to `bash -c`. "stdin" is sent verbatim and the stream closes '
+                        'automatically afterward; use an empty string for no input. Use `set -euo pipefail` for substantial scripts. '
+                        'No external network; CPU and memory resources are restricted. The "output" field will contain combined stdout and stderr.'),
             )
         }
         for tool in tools:
