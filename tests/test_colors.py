@@ -8,7 +8,8 @@ from sand_agent import Agent
 from sand_agent.cli import main
 from .test_agent import RESULT, completion, tool_call
 from .test_cli import CLIFixture
-from .test_output import OutputFixture, stream_response
+from .test_console_output import ConsoleOutputFixture
+from .test_output import stream_response
 
 # spell: ignore mcat mdone mexit minvalid mliteral
 
@@ -31,7 +32,7 @@ class CLIColorTests(CLIFixture):
                         f"\x1b[92m{answer}\x1b[0m\n" if terminal and not no_color else answer + '\n')
 
 
-class ResponseColorTests(OutputFixture):
+class ResponseColorTests(ConsoleOutputFixture):
 
     def test_streamed_and_json_fallback_output_are_colored_on_redirected_stderr(self) -> None:
         for streaming in (False, True):
@@ -50,7 +51,7 @@ class ResponseColorTests(OutputFixture):
                     with patch.dict('os.environ', {}, clear=True):
                         self.assertFalse(self.stdout.isatty())
                         self.assertFalse(self.stderr.isatty())
-                        self.assertEqual(self.agent.ask('question'), 'response')
+                        self.assertEqual(self.agent.ask('question', on_message=self.renderer), 'response')
                     self.assertEqual(self.stderr.getvalue(),
                         '\x1b[1m\x1b[37m### Reasoning\x1b[0m\n\x1b[37mThinking\x1b[0m\n'
                         '\x1b[1m\x1b[92m### Assistant\x1b[0m\n'
@@ -69,14 +70,14 @@ class ResponseColorTests(OutputFixture):
                     self.stderr.truncate()
                     self.responses.append(stream_response({'refusal': 'Cannot comply.'}) if intermediate else
                         httpx2.Response(200, json=response.model_dump()))
-                    agent = Agent(self.agent.config.model_copy(update={'print_intermediate': intermediate, 'no_default_tools': True}),
+                    agent = Agent(self.agent.config.model_copy(update={'no_default_tools': True}),
                         client=self.client, sandbox=self.agent.sandbox)
                     with (
                         patch.dict('os.environ', {}, clear=True),
                         patch.object(self.stdout, 'isatty', return_value=terminal),
                         patch('sand_agent.cli.AgentConfig.from_file', return_value=agent.config),
                         patch('sand_agent.cli.Agent', return_value=agent),
-                        patch('sys.argv', ['sandy', 'question']),
+                        patch('sys.argv', ['sandy', *(['--verbose'] if intermediate else []), 'question']),
                     ):
                         main()
                     self.assertEqual(self.stdout.getvalue(),
@@ -98,7 +99,7 @@ class ResponseColorTests(OutputFixture):
         self.run_tool.return_value = RESULT.model_copy(update={'output': 'Traceback: failed\n', 'exit_code': 1})
         chat = self.agent.new_chat()
         with patch.dict('os.environ', {}, clear=True), patch.object(self.agent.sandbox, 'run_bash', return_value=RESULT):
-            self.assertEqual(chat.run('question'), 'done')
+            self.assertEqual(chat.run('question', on_message=self.renderer), 'done')
         output = self.stderr.getvalue()
         self.assertIn('\x1b[1m\x1b[95m### Tool call: bash (bash-call)\x1b[0m\n', output)
         self.assertIn('\x1b[95mcat\x1b[0m\n', output)
@@ -120,5 +121,5 @@ class ResponseColorTests(OutputFixture):
             patch.dict('os.environ', {}, clear=True),
             patch.object(ChatCompletionStream, 'get_final_completion', return_value=response),
         ):
-            self.assertEqual(self.agent.ask('question'), 'Cannot comply.')
+            self.assertEqual(self.agent.ask('question', on_message=self.renderer), 'Cannot comply.')
         self.assertTrue(self.stderr.getvalue().endswith('\x1b[91mCORRECTION\x1b[0m\n\x1b[31mCannot comply.\x1b[0m\n'))

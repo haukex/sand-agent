@@ -12,7 +12,7 @@ perm_checks = ./* .gitignore .vscode
 PYTHON3BIN = python
 
 .PHONY: help tasklist installdeps test build-check outdated
-.PHONY: smoke-checks nix-checks shellcheck ver-checks coverage unittest clean
+.PHONY: smoke-checks nix-checks shellcheck ver-checks coverage unittest unittest-core clean
 test:   smoke-checks nix-checks shellcheck ver-checks coverage  ## Run all tests
 # Reminder: If the `test` target changes, make the appropriate changes to .github/workflows/tests.yml
 
@@ -54,7 +54,7 @@ installdeps:  ## Install project dependencies
 	@set -euxo pipefail
 	$(PYTHON3BIN) -m pip install --upgrade --upgrade-strategy=eager --no-warn-script-location 'pip>=25.1'
 	# Note `--editable .` only installs this project as editable, not all deps. It also installs the project's dependencies.
-	$(PYTHON3BIN) -m pip install --upgrade --upgrade-strategy=eager --no-warn-script-location --editable . --group dev
+	$(PYTHON3BIN) -m pip install --upgrade --upgrade-strategy=eager --no-warn-script-location --editable '.[cli]' --group dev
 	# other examples: git lfs install / npm ci
 	$(PYTHON3BIN) dev/patch_lib.py
 
@@ -121,6 +121,11 @@ outdated:  ## Check installed packages (only) for newer versions - run installde
 
 unittest:  ## Run unit tests
 	$(PYTHON3BIN) -X dev -X warn_default_encoding -W error -m unittest -v
+
+unittest-core:  ## Run library tests without CLI dependencies (requires Docker)
+	$(PYTHON3BIN) -X dev -X warn_default_encoding -W error -m unittest -v \
+		tests.test_agent tests.test_bash tests.test_config tests.test_docker tests.test_messages \
+		tests.test_output tests.test_sandbox_runner tests.test_structured_output tests.test_tools
 
 coverage:  ## Run unit tests with coverage
 	@set -euxo pipefail

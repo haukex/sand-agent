@@ -18,12 +18,16 @@ host as well. The daemon must support memory, swap, PID, and CPU limits; the run
 rejects unsupported daemons and discarded resource limits before starting code.
 
 ```sh
-python -m pip install -e .
+python -m pip install -e '.[cli]'
 cp config.example.json5 config.json5
 mkdir -p ~/llm-work
 docker pull python:3.13-trixie
 python -m sand_agent --config config.json5 'List the files in /work.'
 ```
+
+Python applications can install the core library with `python -m pip install -e .`.
+The `cli` extra supplies terminal input, coloring, and CLI configuration paths;
+importing `sand_agent` does not import those terminal packages.
 
 Both `sandy` and `count-tokens` use these default configuration paths:
 
@@ -120,15 +124,13 @@ The transcript goes to stderr, including injected prompts, text accompanying too
 calls, draft answers, and final responses. Reasoning is shown when the server supplies
 `reasoning_content`; backends that omit it still work. Tool calls are displayed
 in full before execution, after their streamed arguments are assembled.
-To persist the preference, set the top-level `print_intermediate` option in
-`config.json5` (default `false`). It enables the streamed reasoning/assistant
-transcript, injected prompts, and tool calls/results. Python callers can use
-`AgentConfig(print_intermediate=True)`. `--verbose` enables it for a single invocation.
+Verbosity is a CLI option. The former `print_intermediate` configuration option
+has been removed; Python applications use an `on_message` callback instead.
 Streaming uses the OpenAI-compatible `delta.content`, `delta.refusal`,
 and optional `delta.reasoning_content` fields, including with Gemma 4 26B-A4B
 on llama.cpp behind LiteLLM.
 
-For each model response, the agent accumulates the streamed response text and
+For each model response, the CLI accumulates the streamed response text and
 compares it exactly with the completed message. A mismatch prints `CORRECTION`
 followed by the completed text, on stderr. If no response text was streamed, the
 completed text is printed when it arrives. Servers that return
@@ -138,7 +140,7 @@ its API error. The SDK normally assembles its completed message from the stream,
 so this comparison is against that object, rather than an independent second answer.
 
 The CLI prints the complete returned answer to stdout.
-When `print_intermediate` is enabled and stdout and stderr share a terminal, the CLI
+When `--verbose` is enabled and stdout and stderr share a terminal, the CLI
 suppresses that final echo because the answer is already visible on stderr. This
 applies to single commands and interactive conversations. Redirected stdout always
 receives the complete answer, even while the transcript streams to stderr:
@@ -148,9 +150,9 @@ sandy --verbose 'Explain the calculation.' > answer.txt
 ```
 
 `ChatSession.run()` and `Agent.ask()` always return their final string or parsed
-Pydantic instance. They never write to stdout; `print_intermediate=True` also displays
-the response on stderr. Streamed text may be visible before validation finishes,
-and partial output remains visible if a turn fails or is interrupted.
+Pydantic instance. They do not write to stdout or stderr. The CLI's callback
+renders the verbose transcript. Streamed text may be visible before validation
+finishes, and partial output remains visible if a turn fails or is interrupted.
 
 Use `--schema FILE` to load a UTF-8 JSON Schema object for the final response, or
 `--json` for an unrestricted JSON object or array. `--schema` implies `--json` and takes
@@ -188,6 +190,63 @@ on a chat must not overlap. Configuration can also be constructed directly with
 `AgentConfig`, `LLMConfig`, and `SandboxConfig`. An injected `OpenAI` client remains
 owned by its caller; a client constructed by `Agent` is closed by its context
 manager or `close()`.
+
+Supply `on_message` to `chat.run()` or `agent.ask()` to observe a turn:
+
+```python
+from sand_agent import MessageEvent
+
+events :list[MessageEvent] = []
+answer = chat.run('Calculate a total.', on_message=events.append)
+# Events contain exact text and structured data, without headings or ANSI codes.
+for event in events:
+    print(event.category, event.kind, event.response_index, event.phase, event.text)
+```
+
+Callbacks belong to that invocation and are never shared with other chats or
+later turns. They run synchronously in order on the calling thread. Callback
+exceptions propagate, close active response streams, and leave history and
+`chat.last_refusal` unchanged. Completed tool side effects persist.
+
+`stream=None`, the default, enables streaming when a callback is supplied.
+Pass `stream=False` to receive completed messages and tool events without
+requesting a stream, or `stream=True` to request streaming without a callback.
+The final return type and history semantics are the same in all modes.
+
+Each `MessageEvent` has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `category` | `prompt`, `reasoning`, `assistant`, `refusal`, `tool_call`, or `tool_result` |
+| `kind` | `delta` for streamed text; `complete` for authoritative full text or a complete prompt/tool event |
+| `text` | Exact text; raw JSON arguments for tool calls, or the exact content sent to the model for tool results |
+| `response_index` | Zero-based model-response index within this turn; injected prompts refer to the upcoming response |
+| `phase` | `generation` or `formatting`, including prompts injected before final JSON formatting |
+| `tool_name`, `call_id` | Tool identity on call/result events, otherwise `None` |
+| `result` | An independent snapshot of a Pydantic tool result, otherwise `None`; strings are available in `text` |
+
+`prompt` events report injected schema hints and formatting instructions. Tool
+calls are emitted after the call batch is assembled and checked, before dispatch;
+results follow execution. Failures such as `ToolError` or sandbox exit flags remain
+structured tool results. `model_dump_json()` serializes events including those
+result fields. Event fields are frozen; nested result snapshots can be modified
+without changing the tool's original result or conversation history.
+
+Accumulate deltas per response and category. Reasoning has its own text; assistant
+and refusal deltas share the response's answer text. A completed assistant/refusal
+event supplies the authoritative answer text and category, including when a server
+returns JSON or no text deltas. Completed reasoning is supplied when available.
+Use completion events to reconcile a display rather than appending the full text
+again. Response boundaries and category changes allow renderers to generate headings.
+A completed message can still precede a validation failure, more tool calls, or
+final formatting: the turn succeeds only when `run()` or `ask()` returns.
+
+`chat.last_refusal` reports the last successful turn's refusal, or `None` after an
+ordinary answer or `reset()`, without requiring access to the SDK-shaped history.
+For a web backend, run synchronous turns in a worker and forward events through
+an application-managed queue. Callbacks can raise to abort a turn; cancellation
+while blocked in a model request or tool handler requires separate coordination.
+Use separate agents/workspaces when conversations should have isolated files.
 
 Set `AgentConfig(no_default_tools=True)` to disable the default Python and Bash
 tools, workspace instructions, and the CLI's sandbox check. The option defaults to
@@ -320,9 +379,15 @@ file. Only the workspace root is checked; `AGENTS.md` must be a regular file, an
 symlinks are rejected. An injected `SandboxRunner` supplies the workspace when one
 is provided.
 
+Pass `agent.new_chat(workspace_instructions='...')` to supply instructions directly
+and bypass filesystem discovery, including with default tools disabled. An empty
+string explicitly disables workspace instructions. `None`, the default, retains
+automatic loading when default tools are enabled. Explicit instructions use the
+same `/work` wrapper and survive `reset()`.
+
 Backend metadata, including `reasoning_content` and tool-call thought signatures,
 is retained in history and sent back on subsequent requests, regardless of the
-diagnostic output settings. SDK parsing fields and streaming call indices are omitted.
+streaming and callback choices. SDK parsing fields and streaming call indices are omitted.
 
 Configuration uses JSON5 (comments and trailing commas are supported) and Pydantic.
 Unknown options, duplicate keys, invalid types, and out-of-range limits are rejected.
@@ -394,6 +459,16 @@ host-file isolation, read-only filesystems, user identity and capabilities, and
 trigger the memory, output, process, file descriptor, and temporary-storage limits.
 They also verify that `/tmp` blocks execution. Timeout handling is tested with a
 mocked clock instead of waiting for real sandbox timeouts.
+
+`make unittest-core` runs all library tests, including Docker integration, without
+requiring the `cli` extra. To check a core-only installation in a separate environment:
+
+```sh
+python -m venv .venv-core
+.venv-core/bin/python -m pip install .
+.venv-core/bin/python dev/patch_lib.py  # Existing Docker SDK fix for strict encoding warnings.
+make unittest-core PYTHON3BIN=.venv-core/bin/python
+```
 
 
 The tool loop retains assistant tool calls before adding their corresponding tool

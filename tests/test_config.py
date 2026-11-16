@@ -15,7 +15,6 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNot(first.llm, second.llm)
         self.assertIsNot(first.sandbox, second.sandbox)
         self.assertFalse(first.no_default_tools)
-        self.assertFalse(first.print_intermediate)
         # Pylint infers Pydantic's FieldInfo instead of the nested model produced by its default factory.
         self.assertEqual(first.llm.model, 'gemma-4-26b-a4b')
         # Pylint infers Pydantic's FieldInfo instead of the nested model produced by its default factory.
@@ -70,7 +69,7 @@ class ConfigTests(unittest.TestCase):
     def test_reject_invalid_configuration(self) -> None:
         invalid :list[dict[str, object]] = [
             {'extra': True}, {'max_steps': 0}, {'max_tool_calls': -1}, {'max_steps': True}, {'max_steps': '2'},
-            {'print_intermediate': 'yes'}, {'print_intermediate': 1}, {'no_default_tools': 'yes'}, {'no_default_tools': 1},
+            {'print_intermediate': False}, {'print_intermediate': True}, {'no_default_tools': 'yes'}, {'no_default_tools': 1},
             {'sandbox': {'stdin_limit': 0}}, {'sandbox': {'stdin_limit': True}},
             {'system_prompt': ''}, {'llm': {'timeout': float('inf')}}, {'llm': {'timeout': float('nan')}},
             {'llm': {'base_url': 'file:///tmp/foo'}}, {'llm': {'base_url': 'not a URL'}}, {'llm': {'max_retries': -1}},

@@ -35,8 +35,6 @@
   max_steps: 12,
   max_tool_calls: 12,
   no_default_tools: false,  // Disables default Python/Bash tools and workspace AGENTS.md loading; custom tools remain available.
-  print_intermediate: false,  /* --verbose enables this for a single invocation. All diagnostic output goes to stderr.
-    Prints all intermediate steps: streamed reasoning, injected prompts, tool calls and results, streamed assistant text, etc. */
   system_prompt:
 'You are a resourceful technical assistant working in a sandboxed Python and Bash environment. \
 Work carefully and communicate clearly and concisely. Verify important results when practical, \

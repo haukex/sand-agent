@@ -13,11 +13,12 @@ from termcolor import can_colorize
 from sand_agent import Agent, AgentError
 from sand_agent.cli import main
 from .test_agent import completion
-from .test_output import OutputFixture, stream_response
+from .test_console_output import ConsoleOutputFixture
+from .test_output import stream_response
 
 # spell: ignore mpartial
 
-class StreamingOutputTests(OutputFixture):
+class StreamingOutputTests(ConsoleOutputFixture):
 
     def test_response_is_printed_and_flushed_before_the_next_chunk(self) -> None:
         packets = stream_response({'reasoning_content': 'Thinking'}, {'content': 'The answer '}, {'content': 'is é.\n'}).content.split(b'\n\n')
@@ -32,7 +33,7 @@ class StreamingOutputTests(OutputFixture):
         response = httpx2.Response(200, headers={'content-type': 'text/event-stream'}, content=generate())
         self.responses.append(response)
         with patch.object(self.stderr, 'flush', wraps=self.stderr.flush) as flush:
-            self.assertEqual(self.agent.ask('question'), 'The answer is é.\n')
+            self.assertEqual(self.agent.ask('question', on_message=self.renderer), 'The answer is é.\n')
         self.assertEqual(self.stderr.getvalue().count('The answer is é.'), 1)
         self.assertNotIn('CORRECTION', self.stderr.getvalue())
         self.assertTrue(response.is_closed)
@@ -43,7 +44,7 @@ class StreamingOutputTests(OutputFixture):
             {'reasoning_content': 'Second thought'}, {'content': 'B\n'},
         ))
         chat = self.agent.new_chat()
-        self.assertEqual(chat.run('question'), ' \nAB\n')
+        self.assertEqual(chat.run('question', on_message=self.renderer), ' \nAB\n')
         self.assertEqual(chat.messages[-1].get('content'), ' \nAB\n')
         self.assertEqual(self.stderr.getvalue(),
             '### Reasoning\nFirst thought\n### Assistant\n \nA\n### Reasoning\nSecond thought\n### Assistant\nB\n')
@@ -58,7 +59,7 @@ class StreamingOutputTests(OutputFixture):
                 self.responses.append(stream_response({'content': 'partial'}))
                 chat = self.agent.new_chat()
                 with patch.object(ChatCompletionStream, 'get_final_completion', return_value=completion(final)):
-                    self.assertEqual(chat.run('question'), final)
+                    self.assertEqual(chat.run('question', on_message=self.renderer), final)
                 self.assertEqual(chat.messages[-1].get('content'), final)
                 self.assertIn('\x1b[92mpartial\x1b[0m\n\x1b[91mCORRECTION\x1b[0m\n', self.stderr.getvalue())
                 self.assertTrue(self.stderr.getvalue().endswith(f"\x1b[93m{final}\x1b[0m" + ('' if final.endswith('\n') else '\n')))
@@ -67,17 +68,17 @@ class StreamingOutputTests(OutputFixture):
     def test_completed_response_without_text_deltas_is_displayed(self) -> None:
         self.responses.append(stream_response({'reasoning_content': 'Thinking'}))
         with patch.object(ChatCompletionStream, 'get_final_completion', return_value=completion('answer')):
-            self.assertEqual(self.agent.ask('question'), 'answer')
+            self.assertEqual(self.agent.ask('question', on_message=self.renderer), 'answer')
         self.assertEqual(self.stderr.getvalue(), '### Reasoning\nThinking\n### Assistant\nanswer\n')
 
     def test_streamed_refusal_is_displayed_once(self) -> None:
         self.responses.append(stream_response({'refusal': 'Cannot '}, {'refusal': 'comply.\n'}))
-        self.assertEqual(self.agent.ask('question'), 'Cannot comply.\n')
+        self.assertEqual(self.agent.ask('question', on_message=self.renderer), 'Cannot comply.\n')
         self.assertEqual(self.stderr.getvalue(), '### Assistant\nCannot comply.\n')
 
     def test_empty_response_does_not_print_a_heading(self) -> None:
         self.responses.append(stream_response({'content': None}, {'content': ''}))
-        self.assertEqual(self.agent.ask('question'), '')
+        self.assertEqual(self.agent.ask('question', on_message=self.renderer), '')
         self.assertEqual(self.stderr.getvalue(), '')
 
     def test_json_instead_of_sse_is_displayed_without_another_request(self) -> None:
@@ -86,7 +87,7 @@ class StreamingOutputTests(OutputFixture):
         transport = httpx2.Response(200, headers={'content-type': 'Application/JSON; charset=utf-8'}, json=response)
         self.responses.append(transport)
         chat = self.agent.new_chat()
-        self.assertEqual(chat.run('question'), 'answer')
+        self.assertEqual(chat.run('question', on_message=self.renderer), 'answer')
         self.assertEqual(self.stderr.getvalue(), '### Reasoning\nThinking\n### Assistant\nanswer\n')
         self.assertEqual(chat.messages[-1].get('provider_state'), {'opaque': 42})
         self.assertEqual(len(self.requests), 1)
@@ -102,7 +103,7 @@ class StreamingOutputTests(OutputFixture):
                 response = completion()
                 response.choices[0].message.refusal = refusal
                 self.responses.append(httpx2.Response(200, json=response.model_dump()))
-                self.assertEqual(self.agent.ask('question'), refusal or '')
+                self.assertEqual(self.agent.ask('question', on_message=self.renderer), refusal or '')
                 self.assertEqual(self.stderr.getvalue(), '### Assistant\nCannot comply.\n' if refusal else '')
 
     def test_invalid_choice_counts_do_not_commit_history_or_merge_choices(self) -> None:
@@ -128,8 +129,8 @@ class StreamingOutputTests(OutputFixture):
                     self.responses.append(transport)
                     chat = self.agent.new_chat()
                     before = chat.messages
-                    with self.assertRaisesRegex(AgentError, '^Expected exactly one completion choice$'):
-                        chat.run('question')
+                    with self.assertRaisesRegex(AgentError, '^Expected exactly one completion choice$'), self.renderer:
+                        chat.run('question', on_message=self.renderer)
                     self.assertEqual(chat.messages, before)
                     self.assertEqual(self.stderr.getvalue(), '### Assistant\nanswer 0\n' if streaming and count else '')
                     self.assertTrue(transport.is_closed)
@@ -143,8 +144,8 @@ class StreamingOutputTests(OutputFixture):
                 self.responses.append(stream_response({'content': 'partial'}, finish_reason=reason))
                 chat = self.agent.new_chat()
                 before = chat.messages
-                with self.assertRaisesRegex(AgentError, f"^Incomplete completion: {reason}$"):
-                    chat.run('question')
+                with self.assertRaisesRegex(AgentError, f"^Incomplete completion: {reason}$"), self.renderer:
+                    chat.run('question', on_message=self.renderer)
                 self.assertEqual(chat.messages, before)
                 self.assertEqual(self.stderr.getvalue(), '### Assistant\npartial\n')
 
@@ -160,14 +161,14 @@ class StreamingOutputTests(OutputFixture):
                 self.responses.append(response)
                 chat = self.agent.new_chat()
                 before = chat.messages
-                with self.assertRaises(type(error)):
-                    chat.run('question')
+                with self.assertRaises(type(error)), self.renderer:
+                    chat.run('question', on_message=self.renderer)
                 self.assertEqual(chat.messages, before)
                 self.assertEqual(self.stderr.getvalue(), '### Assistant\npartial\n')
                 self.assertTrue(response.is_closed)
 
 
-class StreamingCLIOutputTests(OutputFixture):
+class StreamingCLIOutputTests(ConsoleOutputFixture):
 
     def test_shared_terminal_displays_streamed_or_fallback_answer_once(self) -> None:
         self.addCleanup(can_colorize.cache_clear)

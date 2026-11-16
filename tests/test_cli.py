@@ -4,7 +4,7 @@ import runpy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 from docker.errors import DockerException, ImageNotFound
 from openai import omit
@@ -14,7 +14,7 @@ from prompt_toolkit.output import DummyOutput
 from termcolor import can_colorize
 
 from sand_agent import AgentConfig, LLMConfig, SandboxConfig, SandboxResult
-from sand_agent.cli import main
+from sand_agent.cli import ConsoleRenderer, main
 
 # spell: ignore firt appauthor
 
@@ -33,7 +33,7 @@ class CLIFixture(unittest.TestCase):
             output='', exit_code=0, timed_out=False, output_limit_exceeded=False, oom_killed=False,
         )
         self.chat = self.agent.new_chat.return_value
-        self.chat.messages = [{'role': 'assistant', 'content': 'answer'}]
+        self.chat.last_refusal = None
 
 
 class CLITests(CLIFixture):
@@ -44,21 +44,19 @@ class CLITests(CLIFixture):
             main()
         self.load.assert_called_once_with('custom.json5')
         self.agent_factory.assert_called_once_with(self.load.return_value)
-        self.chat.run.assert_called_once_with('question', response_format=omit)
+        self.chat.run.assert_called_once_with('question', response_format=omit, on_message=None)
         self.agent.sandbox.run_bash.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n')
         self.assertEqual(self.stderr.getvalue(), '')
         self.agent_factory.return_value.__exit__.assert_called_once()
 
-    def test_verbose_enables_intermediate_output(self) -> None:
+    def test_verbose_supplies_a_renderer_without_changing_configuration(self) -> None:
         self.chat.run.return_value = 'answer'
         for flag in ('-v', '--verbose'):
             with self.subTest(flag=flag), patch('sys.argv', ['sandy', flag, 'question']):
                 main()
-                config = self.agent_factory.call_args.args[0]
-                self.assertTrue(config.print_intermediate)
-                self.assertEqual(config.llm, self.load.return_value.llm)
-        self.assertFalse(self.load.return_value.print_intermediate)
+                self.assertIs(self.agent_factory.call_args.args[0], self.load.return_value)
+                self.assertIsInstance(self.chat.run.call_args.kwargs['on_message'], ConsoleRenderer)
 
     def test_reasoning_overrides_configuration(self) -> None:
         self.load.return_value = AgentConfig(llm=LLMConfig(model='test-model', reasoning_effort='low', max_tokens=8192, reasoning_budget=4096))
@@ -96,12 +94,12 @@ class CLITests(CLIFixture):
         config = self.agent_factory.call_args.args[0]
         self.assertTrue(config.no_default_tools)
         self.assertEqual(config.system_prompt, 'Translate données.')
-        self.assertTrue(config.print_intermediate)
+        self.assertIsInstance(self.chat.run.call_args.kwargs['on_message'], ConsoleRenderer)
         self.assertEqual(config.llm, self.load.return_value.llm)
         self.assertEqual(config.sandbox, self.load.return_value.sandbox)
         self.assertFalse(self.load.return_value.no_default_tools)
         self.assertEqual(self.load.return_value.system_prompt, AgentConfig().system_prompt)
-        self.chat.run.assert_called_once_with('question', response_format=omit)
+        self.chat.run.assert_called_once_with('question', response_format=omit, on_message=ANY)
         self.agent.sandbox.run_bash.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n')
 
@@ -145,7 +143,7 @@ class CLITests(CLIFixture):
                         main()
                     self.chat.run.assert_called_once_with('question', response_format={
                         'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': ['object', 'array']}},
-                    })
+                    }, on_message=ANY)
                     self.assertEqual(self.output.getvalue(), answer + '\n')
 
     def test_schema_file_and_json_flag_precedence(self) -> None:
@@ -163,7 +161,7 @@ class CLITests(CLIFixture):
                             'type': 'json_schema', 'json_schema': {
                                 'name': 'response', 'schema': {'type': 'object', 'properties': {'données': {'type': 'string'}}},
                             },
-                        })
+                        }, on_message=ANY)
         self.assertEqual(self.output.getvalue(), '{"données":"answer"}\n' * 6)
 
     def test_schema_load_errors_precede_agent_startup(self) -> None:
@@ -189,6 +187,7 @@ class CLITests(CLIFixture):
             main()
         self.assertEqual([item.kwargs for item in self.chat.run.call_args_list], [{
             'response_format': {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': {'type': ['object', 'array']}}},
+            'on_message': None,
         }] * 2)
         self.assertEqual(self.output.getvalue(), '{"answer":1}\n[2,"answer"]\n\n')
 
@@ -334,7 +333,6 @@ class TerminalOutputTests(CLIFixture):
                         stderr_tty=stderr_tty, same_terminal=same_terminal):
                     self.output.seek(0)
                     self.output.truncate()
-                    self.load.return_value = AgentConfig(print_intermediate=intermediate)
                     self.session.prompt.side_effect = ['question', EOFError]
                     with (
                         patch.object(self.output, 'isatty', return_value=stdout_tty),
@@ -342,7 +340,7 @@ class TerminalOutputTests(CLIFixture):
                         patch.object(self.output, 'fileno', return_value=10),
                         patch.object(self.stderr, 'fileno', return_value=11),
                         patch('sand_agent.cli.os.path.samefile', return_value=same_terminal) as samefile,
-                        patch('sys.argv', ['sandy', *prompt_args]),
+                        patch('sys.argv', ['sandy', *(['--verbose'] if intermediate else []), *prompt_args]),
                     ):
                         main()
                     expected = '' if intermediate and stdout_tty and stderr_tty and same_terminal else 'answer\n'
@@ -354,7 +352,6 @@ class TerminalOutputTests(CLIFixture):
 
     def test_unavailable_terminal_identity_preserves_stdout(self) -> None:
         self.chat.run.return_value = 'answer'
-        self.load.return_value = AgentConfig(print_intermediate=True)
         for error in (OSError('unavailable'), ValueError('closed')):
             for target in ('fileno', 'samefile'):
                 with self.subTest(error=error, target=target):
@@ -366,7 +363,7 @@ class TerminalOutputTests(CLIFixture):
                         patch.object(self.output, 'fileno', side_effect=error if target == 'fileno' else None, return_value=10),
                         patch.object(self.stderr, 'fileno', return_value=11),
                         patch('sand_agent.cli.os.path.samefile', side_effect=error if target == 'samefile' else None),
-                        patch('sys.argv', ['sandy', 'question']),
+                        patch('sys.argv', ['sandy', '--verbose', 'question']),
                     ):
                         main()
                     self.assertEqual(self.output.getvalue(), 'answer\n')
@@ -381,7 +378,7 @@ class StdinCLITests(CLIFixture):
             with self.subTest(flags=flags), patch('sys.stdin', StringIO(prompt)), patch('sys.argv', ['sandy', *flags]):
                 self.chat.run.reset_mock()
                 main()
-                self.chat.run.assert_called_once_with(prompt, response_format=omit)
+                self.chat.run.assert_called_once_with(prompt, response_format=omit, on_message=ANY)
         self.agent.sandbox.run_bash.assert_not_called()
         self.session.prompt.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n' * 2)
@@ -394,7 +391,7 @@ class StdinCLITests(CLIFixture):
                 self.chat.run.reset_mock()
                 with patch('sys.argv', ['sandy', prompt]):
                     main()
-                self.chat.run.assert_called_once_with(prompt, response_format=omit)
+                self.chat.run.assert_called_once_with(prompt, response_format=omit, on_message=ANY)
                 self.assertEqual(stdin.tell(), 0)
         self.session.prompt.assert_not_called()
 

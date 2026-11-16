@@ -26,9 +26,6 @@ dependencies = [
     "pydantic == 2.14.2",
     "openai == 3.42.0",
     "docker == 7.2.0",
-    "termcolor == 3.3.0",
-    "prompt-toolkit == 3.0.53",
-    "platformdirs == 4.14.3",
 ]
 [dependency-groups]
 dev = [
@@ -49,7 +46,11 @@ dev = [
     "check-jsonschema == 0.39.0",  # pulls in https://python-jsonschema.readthedocs.io/
 ]
 [project.optional-dependencies]
-# "tag" = ["package>=1.2.3"]
+cli = [
+    "termcolor == 3.3.0",
+    "prompt-toolkit == 3.0.53",
+    "platformdirs == 4.14.3",
+]
 
 [tool.setuptools]
 packages = ["sand_agent"]
@@ -98,6 +99,8 @@ omit = [
 [tool.coverage.report]
 show_missing = true
 skip_covered = false
+# Overload declarations serve static typing; their function bodies cannot be reached through the implemented API.
+exclude_also = ["@overload"]
 # don't do the following; it'll prevent the report from being generated (see Makefile)
 #fail_under = 100
 
