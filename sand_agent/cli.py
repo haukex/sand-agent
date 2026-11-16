@@ -12,16 +12,31 @@ from openai.types.chat.completion_create_params import ResponseFormat
 from platformdirs import user_config_path
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import ANSI
-from pydantic import TypeAdapter, ValidationError
+from prompt_toolkit.output import create_output
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ._output import colored, cprint
 from .agent import Agent, BashArguments, ChatSession, PythonArguments
 from .config import AgentConfig
 from .messages import MessageEvent
 from .sandbox_runner import SandboxResult
-from .tools import ToolError
+from .tools import FunctionTool, ToolError
 
 # spell: ignore cprint appauthor
+
+class QuestionArguments(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+    question :str = Field(min_length=1)
+
+
+def _ask_user(args :QuestionArguments) -> str:
+    cprint('### Question', 'light_green', attrs=['bold'])
+    cprint(args.question, 'light_green')
+    session :PromptSession[str] = PromptSession(ANSI(colored('Answer: ', 'light_blue', attrs=['bold'])),
+        output=create_output(stdout=sys.stderr))
+    return session.prompt()
+
 
 class ConsoleRenderer:
     """Render message snapshots as a colored transcript on stderr."""
@@ -140,6 +155,8 @@ def main() -> None:
         help='Override llm.reasoning_effort (support depends on the model/server)')
     parser.add_argument('--plain', metavar='SYSTEM_PROMPT',
         help='Override the system prompt; disable default tools, workspace instructions, and sandbox checks')
+    parser.add_argument('--questions', action='store_true',
+        help='Enable the ask_user(question) tool for free-form questions and answers (requires terminal stdin)')
     parser.add_argument('-v', '--verbose', action='store_true',
         help='Stream reasoning and assistant text; show prompts and tool calls/results on stderr')
     parser.add_argument('--schema', type=Path, metavar='FILE', help='JSON Schema file for the final response (implies --json)')
@@ -148,6 +165,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.plain is not None and not args.plain:
         parser.error('--plain requires a non-empty system prompt')
+    if args.questions and not sys.stdin.isatty():
+        parser.error('--questions requires stdin to be connected to a terminal')
     prompt :str|None = args.prompt
     if prompt is None and not sys.stdin.isatty():
         try:
@@ -174,12 +193,15 @@ def main() -> None:
         config = config.model_copy(update={'llm': config.llm.model_copy(update={'reasoning_effort': args.reasoning})})
     if args.plain is not None:
         config = config.model_copy(update={'no_default_tools': True, 'system_prompt': args.plain})
-    with Agent(config) as agent:
-        if prompt is not None:
-            chat = agent.new_chat()
-            _run_turn(chat, prompt, response_format, verbose=args.verbose)
-            return
+    with Agent(config, tools=[FunctionTool(name='ask_user', arguments=QuestionArguments, handler=_ask_user,
+        description='Ask the user a free-form question and wait for their free-form text answer. '
+            'Use this tool when you need information or clarification from the user. '
+            'The sole argument, "question", is the question to ask; the result is their answer.')] if args.questions else []) as agent:
         try:
+            if prompt is not None:
+                chat = agent.new_chat()
+                _run_turn(chat, prompt, response_format, verbose=args.verbose)
+                return
             if not config.no_default_tools:
                 cprint('Checking sandbox...', 'yellow')
                 try:

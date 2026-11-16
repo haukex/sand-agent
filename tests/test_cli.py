@@ -43,7 +43,7 @@ class CLITests(CLIFixture):
         with patch('sys.argv', ['sandy', '--config', 'custom.json5', 'question']):
             main()
         self.load.assert_called_once_with('custom.json5')
-        self.agent_factory.assert_called_once_with(self.load.return_value)
+        self.agent_factory.assert_called_once_with(self.load.return_value, tools=[])
         self.chat.run.assert_called_once_with('question', response_format=omit, on_message=None)
         self.agent.sandbox.run_bash.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n')
@@ -75,7 +75,7 @@ class CLITests(CLIFixture):
         self.chat.run.return_value = 'answer'
         with patch('sys.argv', ['sandy', 'question']):
             main()
-        self.agent_factory.assert_called_once_with(self.load.return_value)
+        self.agent_factory.assert_called_once_with(self.load.return_value, tools=[])
 
     def test_reasoning_rejects_invalid_values(self) -> None:
         for values in ([], [''], ['auto'], ['HIGH'], ['null']):
@@ -311,7 +311,7 @@ class MountPathCLITests(CLIFixture):
         self.chat.run.return_value = 'answer'
         with patch('sys.argv', ['sandy', 'question']):
             main()
-        self.agent_factory.assert_called_once_with(self.load.return_value)
+        self.agent_factory.assert_called_once_with(self.load.return_value, tools=[])
 
     def test_mount_paths_require_a_value(self) -> None:
         for option in ('--workdir', '--ro-data'):

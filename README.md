@@ -71,7 +71,7 @@ check reports the error and exits. Piped input produces one response for the ent
 input, rather than a conversation turn for each line. Stdin input works with tools,
 `--plain`, `--verbose`, `--json`, and `--schema`.
 
-Use `--plain SYSTEM_PROMPT` for a conversation with tools disabled and a replacement
+Use `--plain SYSTEM_PROMPT` for a conversation with default tools disabled and a replacement
 system prompt. It also skips workspace `AGENTS.md` loading and the interactive
 sandbox check, so Docker and an existing workspace are unnecessary. The system
 prompt must be non-empty. Configuration is still loaded for the model connection.
@@ -83,7 +83,19 @@ sandy --plain 'You are a concise translator.' 'Translate hello into German.'
 sandy --plain 'You are a concise translator.'
 ```
 
-`--plain` can be combined with `--verbose`, `--json`, or `--schema`.
+`--plain` can be combined with `--questions`, `--verbose`, `--json`, or `--schema`.
+
+Add `--questions` to let the model call `ask_user(question)` when it needs information
+or clarification. Each call displays the free-form question and waits for a free-form
+text answer; press Enter to submit. The answer is returned verbatim as the tool result,
+and the agent continues the same turn. Questions and answer prompts go to stderr,
+leaving stdout for the final response. Stdin must be connected to a terminal;
+Ctrl-D or Ctrl-C exits. The tool is available in both single-turn and interactive
+conversations, including with `--plain`, `--json`, or `--schema`. It is disabled by default.
+
+```sh
+sandy --questions 'Ask which file to analyze, then summarize it.'
+```
 
 Use `--reasoning=high` to set the API's `reasoning_effort` for every model request,
 including tool calls and structured-output formatting. It overrides
