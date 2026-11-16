@@ -28,6 +28,7 @@ class LLMConfig(ConfigModel):
 class SandboxConfig(ConfigModel):
     # JSON5 paths are strings; all other configuration fields retain strict validation.
     workdir :Path = Field(default_factory=lambda: Path.home() / 'llm-work', strict=False)
+    ro_data :Path|None = Field(default=None, strict=False)
     image :str = Field(default='python:3.13-trixie', min_length=1)
     runtime :str|None = Field(default=None, min_length=1)
     time_limit :float = Field(default=30.0, gt=0, allow_inf_nan=False)
@@ -70,10 +71,14 @@ class AgentConfig(ConfigModel):
 
     @classmethod
     def from_file(cls, path :str|Path) -> AgentConfig:
-        """Load UTF-8 JSON5. Resolve relative workspace paths against the configuration file."""
+        """Load UTF-8 JSON5. Resolve relative mount paths against the configuration file."""
         path = Path(path).expanduser().resolve()
         config = cls.model_validate(json5.loads(path.read_text(encoding='utf-8'), allow_duplicate_keys=False))
-        workdir = config.sandbox.workdir.expanduser()
-        if not workdir.is_absolute():
-            workdir = path.parent / workdir
-        return config.model_copy(update={'sandbox': config.sandbox.model_copy(update={'workdir': workdir.resolve()})})
+        paths :dict[str, Path] = {}
+        for name, directory in (('workdir', config.sandbox.workdir), ('ro_data', config.sandbox.ro_data)):
+            if directory is not None:
+                directory = directory.expanduser()
+                if not directory.is_absolute():
+                    directory = path.parent / directory
+                paths[name] = directory.resolve()
+        return config.model_copy(update={'sandbox': config.sandbox.model_copy(update=paths)})

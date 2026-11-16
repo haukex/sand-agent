@@ -109,7 +109,7 @@ class ResponseColorTests(ConsoleOutputFixture):
         self.assertIn('\x1b[95minvalid JSON\x1b[0m', output)
         self.assertIn('\x1b[93m{"error":', output)
         self.assertIn('\x1b[92mdone\x1b[0m', output)
-        self.run_tool.assert_called_once_with('print(42)')
+        self.run_tool.assert_called_once_with('print(42)', tmpdir=chat.tmpdir)
         for message in chat.messages:
             self.assertNotIn('\x1b', json.dumps(message))
 

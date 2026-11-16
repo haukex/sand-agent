@@ -132,8 +132,8 @@ class CustomToolAgentTests(AgentFixture):
             ['system', 'user', 'assistant', 'tool', 'tool', 'tool', 'assistant'])
         self.assertEqual([message.get('content') for message in chat.messages[3:6]],
             [RESULT.model_dump_json(), RESULT.model_dump_json(), 'clé'])
-        self.run_tool.assert_called_once_with('print(42)')
-        self.run_bash.assert_called_once_with('cat file', '')
+        self.run_tool.assert_called_once_with('print(42)', tmpdir=chat.tmpdir)
+        self.run_bash.assert_called_once_with('cat file', '', tmpdir=chat.tmpdir)
         before = chat.messages
         self.assertEqual(chat.run('continue'), 'follow-up')
         self.assertEqual(self.create.call_args.kwargs['messages'][:len(before)], before)

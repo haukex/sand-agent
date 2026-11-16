@@ -148,45 +148,55 @@ class DockerTests(DockerFixture):
         self.assertEqual(result.exit_code, 0, result)
         self.assertEqual(result.output, 'file descriptor limit enforced\n')
 
-    def test_tmpfs_noexec(self) -> None:
-        result = self.runner.run_py(dedent("""\
-            import errno, subprocess
-            from pathlib import Path
-            script = Path('/tmp/executable')
-            script.write_text('#!/bin/sh\\nexit 0\\n', encoding='utf-8')
-            script.chmod(0o700)
-            # Verify that the script is valid and readable before trying to execute it.
-            subprocess.run(['/bin/sh', str(script)], check=True)
-            try:
-                subprocess.run([str(script)], check=True)
-            except OSError as ex:
-                assert ex.errno == errno.EACCES, ex
-            else:
-                raise AssertionError('/tmp allows executable files')
-            print('temporary execution blocked')
-            """))
-        self.assertEqual(result.exit_code, 0, result)
-        self.assertEqual(result.output, 'temporary execution blocked\n')
-
-    def test_tmpfs_size_limit(self) -> None:
-        result = self.runner.run_py(dedent("""\
-            import errno
-            chunk = b'x' * (1024 * 1024)
-            with open('/tmp/fill', 'wb', buffering=0) as target:
-                # Bound the write even if the 64 MiB tmpfs limit is missing.
-                for _ in range(65):
+    def test_read_only_data(self) -> None:
+        with TemporaryDirectory(prefix='sandy-data-') as directory:
+            data = Path(directory)
+            (data / 'nested').mkdir()
+            (data / 'nested' / 'input.txt').write_text('données', encoding='utf-8')
+            result = SandboxRunner(SandboxConfig(workdir=self.workdir, ro_data=data)).run_py(dedent("""\
+                import errno
+                from pathlib import Path
+                source = Path('/data/nested/input.txt')
+                assert source.read_text(encoding='utf-8') == 'données'
+                Path('/work/copy.txt').write_text(source.read_text(encoding='utf-8'), encoding='utf-8')
+                for operation in (
+                    lambda: source.write_text('changed'),
+                    source.unlink,
+                    lambda: source.rename('/data/renamed.txt'),
+                    lambda: source.chmod(0o600),
+                    lambda: Path('/data/new.txt').touch(),
+                    lambda: Path('/data/newdir').mkdir(),
+                ):
                     try:
-                        target.write(chunk)
+                        operation()
                     except OSError as ex:
-                        assert ex.errno == errno.ENOSPC, ex
-                        assert 0 < target.tell() <= 64 * 1024 * 1024
-                        break
-                else:
-                    raise AssertionError('Temporary storage limit was not enforced')
-            print('temporary storage limit enforced')
-            """))
-        self.assertEqual(result.exit_code, 0, result)
-        self.assertEqual(result.output, 'temporary storage limit enforced\n')
+                        assert ex.errno == errno.EROFS, ex
+                    else:
+                        raise AssertionError('/data allows writes')
+                print('read-only data verified')
+                """))
+            self.assertEqual(result.exit_code, 0, result)
+            self.assertEqual(result.output, 'read-only data verified\n')
+            self.assertEqual((data / 'nested' / 'input.txt').read_text(encoding='utf-8'), 'données')
+            self.assertEqual((self.workdir / 'copy.txt').read_text(encoding='utf-8'), 'données')
+
+    def test_temporary_storage_shared_by_chat_tools_and_isolated_between_chats(self) -> None:
+        with Agent(AgentConfig(sandbox=self.config)) as agent:
+            with patch.object(agent.client.chat.completions, 'create', side_effect=[
+                completion(calls=[tool_call("from pathlib import Path; Path('/tmp/value').write_text('saved')")]), completion('saved'),
+                completion(calls=[tool_call('cat /tmp/value', name='bash')]), completion('read'),
+                completion(calls=[tool_call("from pathlib import Path; print(Path('/tmp/value').exists())")]), completion('isolated'),
+            ]):
+                with agent.new_chat() as first, agent.new_chat() as second:
+                    self.assertEqual(first.run('save'), 'saved')
+                    directory = first.tmpdir
+                    self.assertEqual((directory / 'value').read_text(encoding='utf-8'), 'saved')
+                    first.reset()
+                    self.assertEqual(first.run('read'), 'read')
+                    self.assertIn('"output":"saved","exit_code":0', str(first.messages[-2].get('content')))
+                    self.assertEqual(second.run('check'), 'isolated')
+                    self.assertIn('"output":"False\\n","exit_code":0', str(second.messages[-2].get('content')))
+                self.assertFalse(directory.exists())
 
     def test_conversation_with_real_tools_and_persistent_files(self) -> None:
         (self.workdir / 'AGENTS.md').write_text('Keep generated files in /work.\n', encoding='utf-8')

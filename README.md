@@ -5,16 +5,17 @@ This repository is largely AI-generated.
 
 A synchronous tool-calling agent for an OpenAI-compatible Chat Completions server.
 The default Python and Bash tools run code in a new restricted Docker container
-for each call. Files in the configured workspace persist; interpreter and shell
-state do not. Application function tools run as synchronous Python callbacks.
+for each call. Files in the configured workspace persist, and files in `/tmp`
+persist for the chat session; interpreter and shell state do not. Application
+function tools run as synchronous Python callbacks.
 
 Requires Python 3.14+, Linux or WSL, and an LLM server. Tools require a model/server
 with function calling support. The default sandbox tools also require a reachable
 Docker daemon. Run the harness as a non-root user with Docker access when using
 the default tools. The workspace
 must exist and be writable by that user's UID/GID inside the container. With a
-remote daemon, the bind-mount path must exist on the daemon's
-host as well. The daemon must support memory, swap, PID, and CPU limits; the runner
+remote daemon, all bind-mount paths, including the host temporary directory, must
+refer to the same directories on the daemon's host. The daemon must support memory, swap, PID, and CPU limits; the runner
 rejects unsupported daemons and discarded resource limits before starting code.
 
 ```sh
@@ -47,6 +48,11 @@ instead of `llm.api_key`. A missing variable fails at agent construction.
 Use `--workdir DIR` to override `sandbox.workdir` for one invocation, for example
 `sandy --workdir ./work 'List the files in /work.'`. Relative paths passed to
 `--workdir` are resolved against the current directory, and `~` is expanded.
+
+Set `sandbox.ro_data` or pass `--ro-data DIR` to mount an existing host directory
+at `/data` read-only, for example `sandy --ro-data ./inputs 'Summarize /data/report.txt.'`.
+The default is `null`, which omits this mount. Paths in the configuration file are
+relative to that file; CLI paths are relative to the current directory. Both expand `~`.
 
 The same command is installed as `sandy`. With no positional prompt, redirected
 or piped stdin is read until EOF and sent as one prompt, preserving whitespace and
@@ -180,7 +186,7 @@ with Agent(AgentConfig.from_file('config.json5')) as agent:
     print(chat.run('Write the first ten Fibonacci numbers to /work/fib.txt.'))
     print(chat.run('Read that file and calculate their sum.'))
     history = chat.messages  # Independent snapshot, including tool calls/results.
-    chat.reset()            # Retains the system prompt and workspace files.
+    chat.reset()            # Retains the system prompt, workspace files, and temporary files.
     print(agent.ask('What is 2 + 2?'))  # A fresh, single-turn conversation.
 ```
 
@@ -190,6 +196,16 @@ on a chat must not overlap. Configuration can also be constructed directly with
 `AgentConfig`, `LLMConfig`, and `SandboxConfig`. An injected `OpenAI` client remains
 owned by its caller; a client constructed by `Agent` is closed by its context
 manager or `close()`.
+
+Each chat has its own host `TemporaryDirectory`, created on first use and mounted
+read/write at `/tmp` for both sandbox tools. Files there survive tool calls,
+turns, failed turns, and `reset()`. Use `with agent.new_chat() as chat:` or
+`chat.close()` to remove it when the session ends; closing the agent also closes
+its live chats. Discarded chats release their temporary directories automatically,
+and `agent.ask()` removes its temporary files when the single-turn session ends.
+`chat.tmpdir` exposes the host path. Direct `SandboxRunner` calls and
+`Agent.dispatch()` use a fresh temporary directory per call unless a caller-owned
+`tmpdir=Path(...)` is supplied; the caller then controls its lifetime.
 
 Supply `on_message` to `chat.run()` or `agent.ask()` to observe a turn:
 
@@ -367,7 +383,7 @@ omitted or empty input provides immediate EOF. `sandbox.stdin_limit` bounds its
 UTF-8 size separately from `code_limit` and defaults to 65536 bytes.
 The Bash description recommends `set -euo pipefail` for substantial scripts;
 these options are enabled by the script itself. Both tools share resource limits,
-the workspace, and tool-call budgets. The runner also exposes `run_bash(code, stdin='')`.
+the workspace, the chat's temporary storage, and tool-call budgets. The runner also exposes `run_bash(code, stdin='')`.
 
 When default tools are enabled and the configured workspace contains a non-empty UTF-8
 `AGENTS.md`, each new chat loads it as a separate user message before the task,
@@ -427,9 +443,12 @@ a userspace kernel that reduces exposure to the host kernel; it still depends on
 host security and resource controls, and does not eliminate escape risks or protect
 against hardware side channels. See the [gVisor security model](https://gvisor.dev/docs/architecture_guide/security/).
 Neither mode protects files exposed in `/work` from reads, overwrites, or deletion.
-The workspace has no disk quota, so disk exhaustion remains possible.
+The optional `/data` mount permits reads and prevents writes through that mount.
+The workspace and host temporary storage have no disk quota, so disk exhaustion
+remains possible. `/tmp` is a host bind mount and no longer uses a size-limited,
+non-executable tmpfs.
 
-Only put data the agent may access in `/work`. Tool results are sent by the
+Only expose data the agent may access through `/work` and `/data`. Tool results are sent by the
 harness to the configured LLM endpoint, and reasoning, code, and results may appear
 in verbose terminal output. Sandboxing therefore does not keep exposed data
 private from that endpoint or from anyone who can read the terminal output.
@@ -456,9 +475,10 @@ make test PYTHON3BIN=.venv3.14/bin/python
 `make test`, `make unittest`, and `make coverage` all discover the Docker sandbox
 tests alongside the mocked unit tests. They check actual TCP/UDP network isolation,
 host-file isolation, read-only filesystems, user identity and capabilities, and
-trigger the memory, output, process, file descriptor, and temporary-storage limits.
-They also verify that `/tmp` blocks execution. Timeout handling is tested with a
-mocked clock instead of waiting for real sandbox timeouts.
+trigger the memory, output, process, and file descriptor limits. They also verify
+read-only `/data` access and the persistence, isolation, and cleanup of chat
+temporary storage. Timeout handling is tested with a mocked clock instead of
+waiting for real sandbox timeouts.
 
 `make unittest-core` runs all library tests, including Docker integration, without
 requiring the `cli` extra. To check a core-only installation in a separate environment:

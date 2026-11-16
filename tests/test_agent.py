@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 import errno
+import gc
 import json
 import os
 from pathlib import Path
@@ -45,6 +46,7 @@ class AgentFixture(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.create = self.enterContext(patch.object(self.client.chat.completions, 'create'))
         self.agent = Agent(AgentConfig(sandbox=SandboxConfig(workdir=self.workdir)), client=self.client)
+        self.addCleanup(self.agent.close)
         self.run_tool = self.enterContext(patch.object(self.agent.sandbox, 'run_py', return_value=RESULT))
         self.run_bash = self.enterContext(patch.object(self.agent.sandbox, 'run_bash', return_value=RESULT))
 
@@ -124,7 +126,7 @@ class AgentTests(AgentFixture):
         chat = self.agent.new_chat()
         self.assertEqual(chat.run('try'), 'fixed')
         self.assertIn('error', json.loads(str(chat.messages[3].get('content'))))
-        self.run_tool.assert_called_once_with('print(42)')
+        self.run_tool.assert_called_once_with('print(42)', tmpdir=chat.tmpdir)
 
     def test_step_budget_and_history_rollback(self) -> None:
         agent = Agent(AgentConfig(max_steps=1), client=self.client, sandbox=self.agent.sandbox)
@@ -225,6 +227,101 @@ class AgentTests(AgentFixture):
         sandbox = SandboxRunner(SandboxConfig(code_limit=4))
         agent = Agent(AgentConfig(), client=self.client, sandbox=sandbox)
         self.assertEqual(agent.dispatch(tool_call('12345')), ToolError(error='Code exceeds the size limit in UTF-8 bytes'))
+
+
+class ChatStorageTests(AgentFixture):
+
+    def test_temporary_files_survive_turns_reset_and_failure(self) -> None:
+        self.create.side_effect = [
+            completion(calls=[tool_call()]), completion('saved'),
+            completion(calls=[tool_call('cat /tmp/value', name='bash')]), completion('read'),
+            completion(calls=[tool_call()]),
+        ]
+        with self.agent.new_chat() as chat:
+            self.assertEqual(chat.run('save'), 'saved')
+            directory = self.run_tool.call_args.kwargs['tmpdir']
+            self.assertEqual(directory, chat.tmpdir)
+            (directory / 'value').write_text('saved', encoding='utf-8')
+            chat.reset()
+            self.assertEqual(chat.run('read'), 'read')
+            self.run_bash.assert_called_once_with('cat /tmp/value', '', tmpdir=directory)
+            self.assertEqual((directory / 'value').read_text(encoding='utf-8'), 'saved')
+            self.run_tool.side_effect = RuntimeError('execution failed')
+            before = chat.messages
+            with self.assertRaisesRegex(RuntimeError, 'execution failed'):
+                chat.run('failure')
+            self.assertEqual(chat.messages, before)
+            self.assertTrue((directory / 'value').is_file())
+            self.run_tool.side_effect = None
+            self.agent.dispatch(tool_call())
+            self.run_tool.assert_called_with('print(42)', tmpdir=None)
+        self.assertFalse(directory.exists())
+
+    def test_chats_have_separate_temporary_storage_and_close_independently(self) -> None:
+        first = self.agent.new_chat()
+        second = self.agent.new_chat()
+        first_directory = first.tmpdir
+        second_directory = second.tmpdir
+        self.assertNotEqual(first_directory, second_directory)
+        (first_directory / 'value').touch()
+        self.assertFalse((second_directory / 'value').exists())
+        first.close()
+        first.close()
+        self.assertFalse(first_directory.exists())
+        self.assertTrue(second_directory.is_dir())
+        self.agent.close()
+        self.assertFalse(second_directory.exists())
+        self.assertTrue(second.closed)
+
+    def test_closed_sessions_and_agents_cannot_be_used(self) -> None:
+        chat = self.agent.new_chat()
+        chat.close()
+        self.assertTrue(chat.closed)
+        with self.assertRaisesRegex(RuntimeError, 'closed'):
+            chat.run('late')
+        with self.assertRaisesRegex(RuntimeError, 'closed'):
+            self.enterContext(chat)
+        with self.assertRaisesRegex(RuntimeError, 'closed'):
+            _ = chat.tmpdir
+        self.agent.close()
+        with self.assertRaisesRegex(RuntimeError, 'closed'):
+            self.agent.new_chat()
+        self.create.assert_not_called()
+
+    def test_context_manager_cleans_up_after_errors(self) -> None:
+        chat = self.agent.new_chat()
+        directory = chat.tmpdir
+        with self.assertRaisesRegex(ValueError, 'failed'):
+            with chat:
+                raise ValueError('failed')
+        self.assertTrue(chat.closed)
+        self.assertFalse(directory.exists())
+
+    def test_discarded_session_cleans_up(self) -> None:
+        chat = self.agent.new_chat()
+        directory = chat.tmpdir
+        del chat
+        gc.collect()
+        self.assertFalse(directory.exists())
+
+    def test_ask_cleans_up_after_success_and_failure(self) -> None:
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                self.create.side_effect = [completion(calls=[tool_call()]), completion('done')]
+                self.run_tool.side_effect = RuntimeError('execution failed') if fail else None
+                if fail:
+                    with self.assertRaisesRegex(RuntimeError, 'execution failed'):
+                        self.agent.ask('try')
+                else:
+                    self.assertEqual(self.agent.ask('try'), 'done')
+                self.assertFalse(self.run_tool.call_args.kwargs['tmpdir'].exists())
+
+    def test_unused_temporary_storage_is_not_created(self) -> None:
+        self.create.return_value = completion('done')
+        with patch('sand_agent.agent.TemporaryDirectory') as temporary:
+            with self.agent.new_chat() as chat:
+                self.assertEqual(chat.run('answer without tools'), 'done')
+            temporary.assert_not_called()
 
 
 class WorkspaceInstructionTests(AgentFixture):

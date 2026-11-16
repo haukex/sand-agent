@@ -1,6 +1,7 @@
 import json
+from pathlib import Path
 from typing import Literal
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import httpx2
 from openai.types.chat.completion_create_params import ResponseFormat
@@ -81,7 +82,7 @@ class ConsoleOutputTests(ConsoleOutputFixture):
                 ])
                 with patch.object(self.agent.sandbox, 'run_bash', return_value=RESULT) as run_bash:
                     self.assertEqual(self.agent.ask('write a file', on_message=self.renderer), 'done')
-                run_bash.assert_called_once_with('cat >x.txt', stdin or '')
+                run_bash.assert_called_once_with('cat >x.txt', stdin or '', tmpdir=ANY)
                 self.assertIn('### Tool call: bash (call-1)\ncat >x.txt\n', self.stderr.getvalue())
                 self.assertEqual('### Stdin\n' in self.stderr.getvalue(), bool(stdin))
                 if stdin:
@@ -101,7 +102,8 @@ class ConsoleOutputTests(ConsoleOutputFixture):
         )
         final_response = stream_response({'reasoning_content': 'Now summarize.'}, {'content': 'The answer '}, {'content': 'is 42.'})
         self.responses.extend([first_response, final_response])
-        def execute(code :str) -> SandboxResult:
+        def execute(code :str, *, tmpdir :Path) -> SandboxResult:
+            self.assertTrue(tmpdir.is_dir())
             # Reasoning and the complete code must be visible before execution begins.
             self.assertIn('I will calculate.', self.stderr.getvalue())
             self.assertIn('### Assistant\nI will run Python.\n', self.stderr.getvalue())
@@ -148,7 +150,7 @@ class ConsoleOutputTests(ConsoleOutputFixture):
         self.assertEqual(agent.ask('question', on_message=self.renderer), 'done')
         self.assertEqual(self.stderr.getvalue(),
             '### Reasoning\nThinking\n### Tool call: python (call-1)\nprint(42)\n### Tool result: call-1\n42\n### Assistant\ndone\n')
-        self.run_tool.assert_called_once_with('print(42)')
+        self.run_tool.assert_called_once_with('print(42)', tmpdir=ANY)
 
     def test_json_fallback_and_invalid_tool_arguments(self) -> None:
         call = tool_call()

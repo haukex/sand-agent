@@ -1,12 +1,16 @@
 """A synchronous, stateful Chat Completions agent with sandboxed and application tools."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from copy import deepcopy
 import json
 import os
+from pathlib import Path
 import stat
+from tempfile import TemporaryDirectory
 from types import TracebackType
 from typing import Self, overload
+from weakref import WeakSet, finalize
 
 from openai import ContentFilterFinishReasonError, LengthFinishReasonError, Omit, OpenAI, omit
 from openai.lib._parsing import parse_chat_completion, type_to_response_format_param
@@ -97,14 +101,18 @@ class Agent:
             tools :Iterable[FunctionTool] = ()):
         self.config = config
         self.sandbox = sandbox if sandbox is not None else SandboxRunner(config.sandbox)
+        self._tmpdir = ContextVar[Path|None]('sandbox_tmpdir', default=None)
+        self._chats :WeakSet[ChatSession] = WeakSet()
         self._tools :dict[str, FunctionTool] = {} if config.no_default_tools else {
             tool.name: tool for tool in (
                 FunctionTool(name='python', arguments=PythonArguments, handler=self._run_code,
-                    description='Run Python code in /work. Each call uses a fresh sandbox; *only* files in /work persist. '
+                    description='Run Python code in /work. Each call uses a fresh sandbox; only files in /work and /tmp persist across calls. '
+                        '/tmp is temporary storage for this chat session only. '
                         'The sole argument, "code", is passed to `python -c`. No external network; CPU and memory resources are restricted. '
                         'Use `print()` for output. The "output" field will contain combined stdout and stderr.'),
                 FunctionTool(name='bash', arguments=BashArguments, handler=self._run_code,
-                    description='Run Bash code in /work. Each call uses a fresh sandbox; *only* files in /work persist. '
+                    description='Run Bash code in /work. Each call uses a fresh sandbox; only files in /work and /tmp persist across calls. '
+                        '/tmp is temporary storage for this chat session only. '
                         'Arguments are "code" and "stdin". "code" is passed to `bash -c`. "stdin" is sent verbatim and the stream closes '
                         'automatically afterward; use an empty string for no input. Use `set -euo pipefail` for substantial scripts. '
                         'No external network; CPU and memory resources are restricted. The "output" field will contain combined stdout and stderr.'),
@@ -134,8 +142,12 @@ class Agent:
 
     def new_chat(self, *, system_prompt :str|None = None, workspace_instructions :str|None = None) -> ChatSession:
         """Create a conversation; explicit workspace instructions bypass filesystem discovery."""
-        return ChatSession(client=self, system_prompt=self.config.system_prompt if system_prompt is None else system_prompt,
+        if self.closed:
+            raise RuntimeError('Agent is closed')
+        chat = ChatSession(client=self, system_prompt=self.config.system_prompt if system_prompt is None else system_prompt,
             workspace_instructions=workspace_instructions)
+        self._chats.add(chat)
+        return chat
 
     @overload
     def ask[ResponseT :BaseModel](self, prompt :str, *, response_format :type[ResponseT],
@@ -148,13 +160,19 @@ class Agent:
     def ask(self, prompt :str, *, response_format :ResponseFormatInput = omit,
             on_message :MessageCallback|None = None, stream :bool|None = None) -> str|BaseModel:
         """Run a single turn in a fresh conversation."""
-        return self.new_chat().run(prompt, response_format=response_format, on_message=on_message, stream=stream)
+        with self.new_chat() as chat:
+            return chat.run(prompt, response_format=response_format, on_message=on_message, stream=stream)
 
-    def dispatch(self, call :ChatCompletionMessageFunctionToolCall) -> str|BaseModel:
+    def dispatch(self, call :ChatCompletionMessageFunctionToolCall, *, tmpdir :Path|None = None) -> str|BaseModel:
         """Validate model-supplied arguments and invoke a registered tool."""
         if (tool := self._tools.get(call.function.name)) is None:
             return ToolError(error='Unknown tool')
-        return tool.invoke(call.function.arguments)
+        # Bind the default handlers to this invocation without sharing state between concurrent chats.
+        token = self._tmpdir.set(tmpdir)
+        try:
+            return tool.invoke(call.function.arguments)
+        finally:
+            self._tmpdir.reset(token)
 
     def _run_code(self, args :PythonArguments) -> SandboxResult|ToolError:
         try:
@@ -163,13 +181,18 @@ class Agent:
                 self.sandbox.validate_stdin(args.stdin)
         except ValueError as ex:
             return ToolError(error=str(ex))
-        return self.sandbox.run_bash(args.code, args.stdin) if isinstance(args, BashArguments) else self.sandbox.run_py(args.code)
+        return self.sandbox.run_bash(args.code, args.stdin, tmpdir=self._tmpdir.get()) if isinstance(args, BashArguments) \
+            else self.sandbox.run_py(args.code, tmpdir=self._tmpdir.get())
 
     def close(self) -> None:
         if not self._closed:
-            if self._owns_client:
-                self.client.close()
-            self._closed = True
+            try:
+                for chat in tuple(self._chats):
+                    chat.close()
+            finally:
+                if self._owns_client:
+                    self.client.close()
+                self._closed = True
 
     def __enter__(self) -> Self:
         if self.closed:
@@ -184,7 +207,8 @@ class ChatSession:
     """An independent message history. Calls are synchronous and must not overlap.
 
     Failed turns leave history unchanged. Completed tool side effects, including
-    workspace writes, survive both failed turns and ``reset()``.
+    workspace and temporary files, survive both failed turns and ``reset()``.
+    Use as a context manager or call ``close()`` to release temporary storage.
     """
 
     def __init__(self, *, client :Agent, system_prompt :str, workspace_instructions :str|None = None):
@@ -204,7 +228,41 @@ class ChatSession:
                 with os.fdopen(fd, 'r', encoding='utf-8') as fh:
                     self._workspace_instructions = fh.read()
         self._messages :list[ChatCompletionMessageParam] = []
+        self._tmpdir :Path|None = None
+        self._cleanup :Callable[[], None]|None = None
+        self._closed = False
         self.reset()
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def tmpdir(self) -> Path:
+        """Host temporary directory mounted at /tmp, created on first use."""
+        if self.closed or self.client.closed:
+            raise RuntimeError('Chat session or agent is closed')
+        if self._tmpdir is None:
+            # The session and its finalizer own cleanup because this directory must outlive the property access.
+            directory = TemporaryDirectory(prefix='sandy-chat-')  # pylint: disable=consider-using-with
+            self._tmpdir = Path(directory.name)
+            # Explicit cleanup also runs when a session is discarded without close(), before TemporaryDirectory warns.
+            self._cleanup = finalize(self, directory.cleanup)
+        return self._tmpdir
+
+    def close(self) -> None:
+        """End this session and remove its temporary storage; workspace files remain."""
+        if self._cleanup is not None:
+            self._cleanup()
+        self._closed = True
+
+    def __enter__(self) -> Self:
+        if self.closed or self.client.closed:
+            raise RuntimeError('Chat session or agent is closed')
+        return self
+
+    def __exit__(self, _exc_type :type[BaseException]|None, _exc_value :BaseException|None, _traceback :TracebackType|None) -> None:
+        self.close()
 
     @property
     def messages(self) -> list[ChatCompletionMessageParam]:
@@ -309,6 +367,8 @@ class ChatSession:
         """
         if self.client.closed:
             raise RuntimeError('Agent is closed')
+        if self.closed:
+            raise RuntimeError('Chat session is closed')
         stream = on_message is not None if stream is None else stream
         messages = self.messages
         messages.append({'role': 'user', 'content': prompt})
@@ -386,7 +446,8 @@ class ChatSession:
             for call in calls:
                 calls_used += 1
                 output.emit('tool_call', call.function.arguments, tool_name=call.function.name, call_id=call.id)
-                result = self.client.dispatch(call)
+                result = self.client.dispatch(call, tmpdir=self.tmpdir
+                    if not self.client.config.no_default_tools and call.function.name in {'python', 'bash'} else None)
                 content = result if isinstance(result, str) else result.model_dump_json()
                 output.emit('tool_result', content, tool_name=call.function.name, call_id=call.id,
                     result=None if isinstance(result, str) else result)

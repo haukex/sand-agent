@@ -65,7 +65,8 @@ class MessageTests(OutputFixture):
     def test_tool_messages_and_formatting_include_context_and_independent_results(self) -> None:
         events :list[MessageEvent] = []
         self.queue(True, completion('Working.', calls=[tool_call()]), completion('The total is 42.'), completion('{"total":42}'))
-        def execute(_code :str) -> SandboxResult:
+        def execute(_code :str, *, tmpdir :Path) -> SandboxResult:
+            self.assertTrue(tmpdir.is_dir())
             self.assertEqual(events[-1].category, 'tool_call')
             self.assertEqual(events[-1].call_id, 'call-1')
             return RESULT
@@ -99,7 +100,8 @@ class MessageTests(OutputFixture):
         self.assertEqual(self.stderr.getvalue(), '')
 
     def test_callback_failures_close_streams_and_preserve_history_and_completed_effects(self) -> None:
-        def execute(effect :Path, _code :str) -> SandboxResult:
+        def execute(effect :Path, _code :str, *, tmpdir :Path) -> SandboxResult:
+            self.assertTrue(tmpdir.is_dir())
             effect.write_text('completed', encoding='utf-8')
             return RESULT
         def observe(seen :list[MessageEvent], failure :str, error :BaseException, event :MessageEvent) -> None:

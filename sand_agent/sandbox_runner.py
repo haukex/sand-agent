@@ -1,12 +1,14 @@
 """Execute untrusted Python and Bash in disposable, restricted Docker containers."""
 
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import closing
+from contextlib import closing, nullcontext
 from functools import partial
 import os
+from pathlib import Path
 import select
 from socket import SocketIO, socket
 import struct
+from tempfile import TemporaryDirectory
 from threading import Event
 import time
 from typing import Protocol
@@ -173,7 +175,7 @@ class _AttachedOutput:
 
 
 class SandboxRunner:
-    """Run fresh processes, sharing only the configured host workspace."""
+    """Run fresh processes with host workspace, temporary storage, and optional read-only data."""
 
     def __init__(self, config :SandboxConfig):
         self.config = config
@@ -188,21 +190,32 @@ class SandboxRunner:
         if len(stdin.encode('utf-8')) > self.config.stdin_limit:
             raise ValueError('Stdin exceeds the size limit in UTF-8 bytes')
 
-    def run_py(self, code :str) -> SandboxResult:
+    def run_py(self, code :str, *, tmpdir :Path|None = None) -> SandboxResult:
         """Execute Python in a fresh sandbox."""
         self.validate_code(code)
-        return self._run(['python', '-B', '-u', '-c', code])
+        with nullcontext(tmpdir) if tmpdir is not None else TemporaryDirectory(prefix='sandy-') as directory:
+            return self._run(['python', '-B', '-u', '-c', code], mounts=self._mounts(Path(directory)))
 
-    def run_bash(self, code :str, stdin :str = '') -> SandboxResult:
+    def run_bash(self, code :str, stdin :str = '', *, tmpdir :Path|None = None) -> SandboxResult:
         """Execute Bash, supplying literal UTF-8 stdin followed by EOF."""
         self.validate_code(code)
         self.validate_stdin(stdin)
-        return self._run(['bash', '--noprofile', '--norc', '-c', code], stdin.encode('utf-8'))
+        with nullcontext(tmpdir) if tmpdir is not None else TemporaryDirectory(prefix='sandy-') as directory:
+            return self._run(['bash', '--noprofile', '--norc', '-c', code], stdin.encode('utf-8'), mounts=self._mounts(Path(directory)))
 
-    def _run(self, command :list[str], stdin :bytes|None = None) -> SandboxResult:
-        workdir = self.config.workdir.expanduser().resolve(strict=True)
-        if not workdir.is_dir():
-            raise ValueError('Sandbox workdir must be an existing directory')
+    def _mounts(self, tmpdir :Path) -> list[Mount]:
+        mounts :list[Mount] = []
+        for target, directory, read_only in (
+            ('/work', self.config.workdir, False), ('/tmp', tmpdir, False), ('/data', self.config.ro_data, True),
+        ):
+            if directory is not None:
+                directory = directory.expanduser().resolve(strict=True)
+                if not directory.is_dir():
+                    raise ValueError(f"Sandbox {target} mount must be an existing directory")
+                mounts.append(Mount(target=target, source=str(directory), type='bind', read_only=read_only, propagation='rprivate'))
+        return mounts
+
+    def _run(self, command :list[str], stdin :bytes|None = None, *, mounts :list[Mount]) -> SandboxResult:
         if not os.getuid():
             raise RuntimeError('Run this application as a non-root Linux or WSL user')
 
@@ -237,8 +250,7 @@ class SandboxRunner:
                 cap_drop=['ALL'],
                 security_opt=['no-new-privileges:true'],
                 privileged=False,
-                mounts=[Mount(target='/work', source=str(workdir), type='bind', read_only=False, propagation='rprivate')],
-                tmpfs={'/tmp': 'rw,noexec,nosuid,nodev,size=64m,mode=1777'},
+                mounts=mounts,
                 shm_size='16m',
                 mem_limit=self.config.memory_limit,
                 memswap_limit=self.config.memory_limit,

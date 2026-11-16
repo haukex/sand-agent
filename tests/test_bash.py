@@ -22,7 +22,7 @@ class BashAgentTests(AgentFixture):
             with self.subTest(stdin=stdin):
                 self.run_bash.reset_mock()
                 self.assertEqual(self.agent.dispatch(tool_call('cat >x.txt', name='bash', stdin=stdin)), RESULT)
-                self.run_bash.assert_called_once_with('cat >x.txt', stdin or '')
+                self.run_bash.assert_called_once_with('cat >x.txt', stdin or '', tmpdir=None)
         self.create.side_effect = [
             completion(calls=[tool_call(), tool_call('cat x.txt', name='bash', call_id='call-2')]), completion('done'),
         ]

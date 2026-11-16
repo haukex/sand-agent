@@ -282,42 +282,51 @@ class CLITests(CLIFixture):
         entrypoint.assert_called_once()
 
 
-class WorkdirCLITests(CLIFixture):
+class MountPathCLITests(CLIFixture):
 
-    def test_workdir_overrides_configuration_and_resolves_paths(self) -> None:
-        self.load.return_value = AgentConfig(sandbox=SandboxConfig(workdir=Path('/configured/workspace'), runtime='runsc', time_limit=12.0))
+    def test_mount_paths_override_configuration_and_resolve_paths(self) -> None:
+        self.load.return_value = AgentConfig(sandbox=SandboxConfig(
+            workdir=Path('/configured/workspace'), ro_data=Path('/configured/data'), runtime='runsc', time_limit=12.0))
         self.chat.run.return_value = 'answer'
-        for path, expected in (
-            (str(Path.cwd().parent / 'absolute-work'), Path.cwd().parent / 'absolute-work'),
-            ('./données with spaces', Path.cwd() / 'données with spaces'),
-            ('~/cli-work', Path.home() / 'cli-work'),
-            ('.', Path.cwd()),
-        ):
-            for flags in ([], ['--reasoning=high', '--plain', 'Custom prompt', '--verbose', '--json']):
-                for prompt_args in (['question'], []):
-                    with self.subTest(path=path, flags=flags, prompt_args=prompt_args):
-                        self.session.prompt.side_effect = EOFError
-                        with patch('sys.argv', ['sandy', '--config', 'elsewhere/config.json5', '--workdir', path, *flags, *prompt_args]):
-                            main()
-                        config = self.agent_factory.call_args.args[0]
-                        self.assertEqual(config.sandbox.workdir, expected)
-                        self.assertEqual(config.sandbox.runtime, 'runsc')
-                        self.assertEqual(config.sandbox.time_limit, 12.0)
-        self.assertEqual(self.load.return_value.sandbox.workdir, Path('/configured/workspace'))
+        for option, name in (('--workdir', 'workdir'), ('--ro-data', 'ro_data')):
+            for path, expected in (
+                (str(Path.cwd().parent / 'absolute-work'), Path.cwd().parent / 'absolute-work'),
+                ('./données with spaces', Path.cwd() / 'données with spaces'),
+                ('~/cli-work', Path.home() / 'cli-work'),
+                ('.', Path.cwd()),
+            ):
+                for flags in ([], ['--reasoning=high', '--plain', 'Custom prompt', '--verbose', '--json']):
+                    for prompt_args in (['question'], []):
+                        with self.subTest(option=option, path=path, flags=flags, prompt_args=prompt_args):
+                            self.session.prompt.side_effect = EOFError
+                            with patch('sys.argv', ['sandy', '--config', 'elsewhere/config.json5', option, path, *flags, *prompt_args]):
+                                main()
+                            self.assertEqual(self.agent_factory.call_args.args[0].sandbox,
+                                self.load.return_value.sandbox.model_copy(update={name: expected}))
+        self.assertEqual(self.load.return_value.sandbox, SandboxConfig(
+            workdir=Path('/configured/workspace'), ro_data=Path('/configured/data'), runtime='runsc', time_limit=12.0))
 
-    def test_configured_workdir_is_preserved_without_override(self) -> None:
-        self.load.return_value = AgentConfig(sandbox=SandboxConfig(workdir=Path('/configured/workspace')))
+    def test_configured_mount_paths_are_preserved_without_override(self) -> None:
+        self.load.return_value = AgentConfig(sandbox=SandboxConfig(workdir=Path('/configured/workspace'), ro_data=Path('/configured/data')))
         self.chat.run.return_value = 'answer'
         with patch('sys.argv', ['sandy', 'question']):
             main()
         self.agent_factory.assert_called_once_with(self.load.return_value)
 
-    def test_workdir_requires_a_value(self) -> None:
-        with patch('sys.argv', ['sandy', '--workdir']), self.assertRaises(SystemExit) as caught:
-            main()
-        self.assertEqual(caught.exception.code, 2)
+    def test_mount_paths_require_a_value(self) -> None:
+        for option in ('--workdir', '--ro-data'):
+            with self.subTest(option=option), patch('sys.argv', ['sandy', option]), self.assertRaises(SystemExit) as caught:
+                main()
+            self.assertEqual(caught.exception.code, 2)
         self.load.assert_not_called()
         self.agent_factory.assert_not_called()
+
+    def test_both_mount_paths_can_be_overridden(self) -> None:
+        self.chat.run.return_value = 'answer'
+        with patch('sys.argv', ['sandy', '--workdir', './work', '--ro-data', './data', 'question']):
+            main()
+        self.assertEqual(self.agent_factory.call_args.args[0].sandbox,
+            self.load.return_value.sandbox.model_copy(update={'workdir': Path.cwd() / 'work', 'ro_data': Path.cwd() / 'data'}))
 
 
 class TerminalOutputTests(CLIFixture):

@@ -19,6 +19,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(first.llm.model, 'gemma-4-26b-a4b')
         # Pylint infers Pydantic's FieldInfo instead of the nested model produced by its default factory.
         self.assertEqual(first.sandbox.workdir, Path.home() / 'llm-work')
+        self.assertIsNone(first.sandbox.ro_data)
         with self.assertRaises(ValidationError):
             first.max_steps = 2
 
@@ -46,14 +47,19 @@ class ConfigTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json5'
             path.write_text(
-                "{ // A comment\n sandbox: {workdir: './données', runtime: 'runsc',},}", encoding='utf-8')
+                "{ // A comment\n sandbox: {workdir: './données', ro_data: './read only', runtime: 'runsc',},}", encoding='utf-8')
             config = AgentConfig.from_file(str(path))
             self.assertEqual(config.sandbox.workdir, Path(directory) / 'données')
+            self.assertEqual(config.sandbox.ro_data, Path(directory) / 'read only')
             self.assertEqual(config.sandbox.runtime, 'runsc')
-            path.write_text("{sandbox: {workdir: '~/my-work'}}", encoding='utf-8')
+            path.write_text("{sandbox: {workdir: '~/my-work', ro_data: '~/my-data'}}", encoding='utf-8')
             self.assertEqual(AgentConfig.from_file(path).sandbox.workdir, Path.home() / 'my-work')
+            self.assertEqual(AgentConfig.from_file(path).sandbox.ro_data, Path.home() / 'my-data')
             path.write_text('{}', encoding='utf-8')
             self.assertEqual(AgentConfig.from_file(path).sandbox.workdir, Path.home() / 'llm-work')
+            self.assertIsNone(AgentConfig.from_file(path).sandbox.ro_data)
+            path.write_text("{sandbox: {ro_data: '/absolute/data'}}", encoding='utf-8')
+            self.assertEqual(AgentConfig.from_file(path).sandbox.ro_data, Path('/absolute/data'))
 
     def test_reject_invalid_documents(self) -> None:
         with TemporaryDirectory() as directory:
@@ -82,6 +88,7 @@ class ConfigTests(unittest.TestCase):
             {'llm': {'reasoning_budget': '4096'}}, {'llm': {'reasoning_budget': 4096.0}},
             {'llm': {'typo': 3}}, {'sandbox': {'typo': 3}}, {'sandbox': {'runtime': ''}}, {'sandbox': {'image': ''}},
             {'sandbox': {'workdir': 123}}, {'sandbox': {'output_limit': '100'}}, {'sandbox': {'code_limit': True}},
+            {'sandbox': {'ro_data': 123}}, {'sandbox': {'ro_data': True}}, {'sandbox': {'ro_data': []}},
             {'sandbox': {'time_limit': float('nan')}}, {'sandbox': {'docker_timeout': 0}}, {'sandbox': {'memory_limit': 0}},
             {'sandbox': {'pids_limit': 0}}, {'sandbox': {'nano_cpus': -1}}, {'sandbox': {'output_limit': 0}},
         ]

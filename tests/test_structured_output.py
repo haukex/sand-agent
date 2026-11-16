@@ -1,7 +1,7 @@
 import json
 from itertools import product
 from typing import assert_type
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import httpx2
 from openai import Omit, OpenAI, omit
@@ -114,7 +114,7 @@ class PydanticOutputTests(OutputFixture):
                 self.assertEqual([event.text for event in events if event.category == 'assistant' and event.text == '{"total":42}'],
                     ['{"total":42}'])
                 self.assertEqual(self.stderr.getvalue(), '')
-        self.run_tool.assert_called_once_with('print(42)')
+        self.run_tool.assert_called_once_with('print(42)', tmpdir=ANY)
 
     def test_no_default_tools_rejects_calls_without_changing_history(self) -> None:
         formats :tuple[ResponseFormat|type[Total]|Omit, ...] = (omit, {'type': 'json_object'}, Total)
@@ -202,7 +202,7 @@ class PydanticOutputTests(OutputFixture):
                 chat = agent.new_chat()
                 with patch.object(agent.sandbox, 'run_bash', return_value=RESULT) as run_bash:
                     self.assertEqual(chat.run('Use both tools', response_format=Total, stream=intermediate), Total(total=42))
-                run_bash.assert_called_once_with('cat >x.txt', '42')
+                run_bash.assert_called_once_with('cat >x.txt', '42', tmpdir=chat.tmpdir)
                 self.assertEqual(len(self.requests), 3)
                 for request in self.requests[:2]:
                     self.assertTrue(all(tool['function']['strict'] for tool in json.loads(request.content)['tools']))
@@ -304,7 +304,7 @@ class PydanticOutputTests(OutputFixture):
             self.assertIn('action_input', control.choices[0].message.content or '')
             agent = Agent(AgentConfig(), client=client, sandbox=self.agent.sandbox)
             self.assertEqual(agent.ask('Calculate', response_format=response_format), '{"answer":42}')
-        self.run_tool.assert_called_once_with('print(42)')
+        self.run_tool.assert_called_once_with('print(42)', tmpdir=ANY)
         self.assertEqual(len(self.requests), 4)
 
     def test_final_formatting_consumes_step_budget(self) -> None:

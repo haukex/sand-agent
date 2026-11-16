@@ -19,6 +19,8 @@
     // Paths are relative to this configuration file. `~` is supported. Create this directory before running tools.
     // --workdir overrides this value; CLI paths are relative to the current directory.
     workdir: '~/llm-work',
+    // Optional existing directory mounted read-only at /data; null omits this mount. --ro-data overrides this value.
+    ro_data: null,
     // Must already be installed in the Docker daemon; the runner never pulls images.
     image: 'python:3.13-trixie',
     // Use 'runsc' after installing/configuring gVisor in the Docker daemon.

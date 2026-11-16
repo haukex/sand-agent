@@ -98,12 +98,18 @@ class SandboxRunnerTests(SandboxFixture):
         self.assertEqual(options['cap_drop'], ['ALL'])
         self.assertEqual(options['security_opt'], ['no-new-privileges:true'])
         self.assertFalse(options['use_config_proxy'])
+        self.assertEqual(len(options['mounts']), 2)
         self.assertEqual(options['mounts'][0]['Source'], str(self.workdir))
         self.assertEqual(options['mounts'][0]['Target'], '/work')
         self.assertFalse(options['mounts'][0]['ReadOnly'])
         self.assertEqual(options['mounts'][0]['BindOptions']['Propagation'], 'rprivate')
+        self.assertEqual(options['mounts'][1]['Target'], '/tmp')
+        self.assertFalse(options['mounts'][1]['ReadOnly'])
+        self.assertEqual(options['mounts'][1]['Type'], 'bind')
+        self.assertEqual(options['mounts'][1]['BindOptions']['Propagation'], 'rprivate')
+        self.assertFalse(Path(options['mounts'][1]['Source']).exists(), 'Standalone call did not clean up temporary storage')
         self.assertEqual(options['environment'], {'HOME': '/tmp', 'TMPDIR': '/tmp', 'PYTHONIOENCODING': 'utf-8'})
-        self.assertEqual(options['tmpfs'], {'/tmp': 'rw,noexec,nosuid,nodev,size=64m,mode=1777'})
+        self.assertNotIn('tmpfs', options)
         self.assertEqual(options['mem_limit'], 512 * 1024 * 1024)
         self.assertEqual(options['memswap_limit'], options['mem_limit'])
         self.assertEqual(options['pids_limit'], 64)
@@ -121,6 +127,29 @@ class SandboxRunnerTests(SandboxFixture):
         self.container.kill.assert_not_called()
         self.stream.close.assert_called_once()
         self.docker.close.assert_called_once()
+
+    def test_explicit_temporary_directory_and_read_only_data(self) -> None:
+        data = self.workdir / 'données with spaces'
+        data.mkdir()
+        SandboxRunner(SandboxConfig(workdir=self.workdir, ro_data=data)).run_py('pass', tmpdir=self.workdir)
+        mounts = self.docker.containers.create.call_args.kwargs['mounts']
+        self.assertEqual(mounts[1]['Source'], str(self.workdir))
+        self.assertTrue(self.workdir.is_dir(), 'Caller-owned temporary directory was removed')
+        self.assertEqual(mounts[2], {
+            'Target': '/data', 'Source': str(data), 'Type': 'bind', 'ReadOnly': True, 'BindOptions': {'Propagation': 'rprivate'},
+        })
+
+    def test_invalid_data_and_temporary_directories_never_connect(self) -> None:
+        path = self.workdir / 'file'
+        path.touch()
+        for directory, error in ((self.workdir / 'missing', FileNotFoundError), (path, ValueError)):
+            for mount in ('ro_data', 'tmpdir'):
+                with self.subTest(mount=mount, directory=directory), self.assertRaises(error):
+                    if mount == 'ro_data':
+                        SandboxRunner(SandboxConfig(workdir=self.workdir, ro_data=directory)).run_py('pass')
+                    else:
+                        self.runner.run_py('pass', tmpdir=directory)
+        self.docker.info.assert_not_called()
 
     def test_configured_resources_and_default_runtime(self) -> None:
         self.container.attrs['HostConfig'].update(Memory=100_000_000, MemorySwap=100_000_000, NanoCpus=500_000_000, PidsLimit=16)
