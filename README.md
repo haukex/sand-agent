@@ -375,6 +375,8 @@ SDK parsing fields and parsed model instances are excluded. History also retains
 any schema hint, the draft answer, and formatting instruction used for structured turns.
 
 The default tools are `python(code)` and `bash(code, stdin='')`.
+For compatibility, Bash also accepts exactly `{"command":"..."}` as `{"code":"..."}`;
+this form cannot include `stdin` or any other fields and is omitted from the tool schema and description.
 Bash runs the supplied code with `bash -c` in `/work`; the agent can run saved
 scripts with `bash scriptname.sh`, list files with `ls`, or read them with `cat`.
 For literal file contents, it can call Bash with `code: 'cat >x.txt'` and those

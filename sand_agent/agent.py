@@ -20,7 +20,7 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
 )
 from openai.types.chat.completion_create_params import ResponseFormat
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue, model_validator
 
 from .config import AgentConfig
 from .messages import MessageCallback, MessageCategory, MessageEvent, MessageKind, MessagePhase
@@ -40,6 +40,14 @@ class PythonArguments(BaseModel):
 
 class BashArguments(PythonArguments):
     stdin :str = ''
+
+    @model_validator(mode='before')
+    @classmethod
+    def accept_command(cls, data :JsonValue) -> JsonValue:
+        # Tolerate this exact alternate form without including it in the advertised schema.
+        if isinstance(data, dict) and data.keys() == {'command'}:
+            return {'code': data['command']}
+        return data
 
 
 class AgentError(RuntimeError):

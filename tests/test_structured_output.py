@@ -220,6 +220,28 @@ class PydanticOutputTests(OutputFixture):
                 self.assertEqual(json.loads(self.requests[-1].content)['messages'][3], assistant)
                 self.assertEqual(json.loads(self.requests[-1].content)['messages'][6]['provider_state'], {'draft': 'opaque'})
 
+    def test_bash_command_alias_is_accepted_without_advertising(self) -> None:
+        for intermediate, strict in product((False, True), (False, True)):
+            with self.subTest(streaming=intermediate, strict=strict):
+                self.requests.clear()
+                call = tool_call(name='bash')
+                call.function.arguments = '{"command":"printf 42"}'
+                self.queue(intermediate, completion(calls=[call]), completion('42'))
+                if strict:
+                    self.queue(intermediate, completion('{"total":42}'))
+                chat = self.agent.new_chat()
+                with patch.object(self.agent.sandbox, 'run_bash', return_value=RESULT) as run_bash:
+                    self.assertEqual(chat.run('Calculate', response_format=Total if strict else omit, stream=intermediate),
+                        Total(total=42) if strict else '42')
+                run_bash.assert_called_once_with('printf 42', '', tmpdir=chat.tmpdir)
+                schema = json.loads(self.requests[0].content)['tools'][1]['function']
+                self.assertEqual(set(schema['parameters']['properties']), {'code', 'stdin'})
+                self.assertEqual(schema['parameters']['required'], ['code', 'stdin'] if strict else ['code'])
+                self.assertNotIn('command', schema['description'])
+                self.assertEqual(json.loads(self.requests[1].content)['messages'][-2]['tool_calls'][0]['function']['arguments'],
+                    call.function.arguments)
+        self.run_tool.assert_not_called()
+
     def test_refusal_and_missing_parsed_response_leave_history_unchanged(self) -> None:
         refused = completion()
         refused.choices[0].message.refusal = 'Cannot answer'

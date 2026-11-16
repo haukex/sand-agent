@@ -1,4 +1,5 @@
 from contextlib import closing
+import json
 import os
 from socket import SocketIO, socket
 from threading import Event
@@ -30,7 +31,10 @@ class BashAgentTests(AgentFixture):
         self.run_tool.assert_called_once()
 
     def test_invalid_arguments_and_limits(self) -> None:
-        for arguments in ('{', '{}', '{"code":1}', '{"code":"x","stdin":null}', '{"code":"x","extra":0}'):
+        for arguments in ('{', 'null', '[]', '"command"', '1', 'true', '{}', '{"code":1}', '{"code":"x","stdin":null}',
+                '{"code":"x","extra":0}', '{"command":1}', '{"command":null}', '{"command":true}', '{"command":[]}', '{"command":{}}',
+                '{"command":"x","stdin":""}', '{"command":"x","stdin":"data"}', '{"command":"x","stdin":null}',
+                '{"command":"x","code":"x"}', '{"command":"x","code":"y"}', '{"command":"x","extra":0}'):
             with self.subTest(arguments=arguments):
                 tool = tool_call(name='bash')
                 tool.function.arguments = arguments
@@ -40,6 +44,28 @@ class BashAgentTests(AgentFixture):
         self.assertEqual(self.agent.dispatch(tool_call('cat', name='bash', stdin='é' * 32_769)),
             ToolError(error='Stdin exceeds the size limit in UTF-8 bytes'))
         self.run_bash.assert_not_called()
+
+    def test_command_alias_and_code_limits(self) -> None:
+        for code in ('', 'printf "données\\n"'):
+            with self.subTest(code=code):
+                self.run_bash.reset_mock()
+                tool = tool_call(name='bash')
+                tool.function.arguments = json.dumps({'command': code})
+                self.assertEqual(self.agent.dispatch(tool), RESULT)
+                self.run_bash.assert_called_once_with(code, '', tmpdir=None)
+        self.run_bash.reset_mock()
+        for code, error in (('bad\x00code', 'Code must not contain NUL characters'),
+                ('é' * 25_001, 'Code exceeds the size limit in UTF-8 bytes')):
+            with self.subTest(error=error):
+                tool = tool_call(name='bash')
+                tool.function.arguments = json.dumps({'command': code})
+                self.assertEqual(self.agent.dispatch(tool), ToolError(error=error))
+        self.run_bash.assert_not_called()
+        tool = tool_call()
+        tool.function.arguments = '{"command":"print(42)"}'
+        self.assertEqual(self.agent.dispatch(tool), ToolError(
+            error='Invalid arguments for tool python; expected JSON matching its schema'))
+        self.run_tool.assert_not_called()
 
 
 class BashInputTests(SandboxFixture):
