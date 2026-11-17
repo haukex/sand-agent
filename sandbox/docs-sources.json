@@ -1,0 +1,99 @@
+{
+  "matplotlib": {
+    "description": "Plots, figures, axes, and scientific visualizations.",
+    "package_version": "3.11.2",
+    "documentation_version": "3.11.2",
+    "url": "https://matplotlib.org/3.11.2/",
+    "version_pattern": "Matplotlib ([0-9.]+) documentation",
+    "paths": ["api/", "users/", "tutorials/", "gallery/", "plot_types/"]
+  },
+  "pandas": {
+    "description": "Tabular data, time series, grouping, and file I/O.",
+    "package_version": "3.1.1",
+    "documentation_version": "3.1.1",
+    "url": "https://pandas.pydata.org/docs/",
+    "archive_url": "https://pandas.pydata.org/docs/pandas.zip",
+    "version_pattern": "pandas ([0-9.]+) documentation",
+    "paths": ["getting_started/", "user_guide/", "reference/"]
+  },
+  "numpy": {
+    "description": "Numerical arrays, linear algebra, random numbers, and FFTs.",
+    "package_version": "2.5.5",
+    "documentation_version": "2.5",
+    "url": "https://numpy.org/doc/2.5/",
+    "archive_url": "https://numpy.org/doc/2.5/numpy-html.zip",
+    "version_pattern": "NumPy v([0-9.]+) Manual",
+    "paths": ["user/", "reference/"],
+    "note": "Upstream labels this manual by minor version (2.5)."
+  },
+  "pyarrow": {
+    "description": "Arrow tables, Parquet, datasets, and columnar data interchange.",
+    "package_version": "26.0.1",
+    "documentation_version": "26.0.1",
+    "url": "https://arrow.apache.org/docs/python/",
+    "version_pattern": "Apache Arrow v([0-9.]+)"
+  },
+  "pint": {
+    "description": "Physical units, dimensional analysis, and unit conversion.",
+    "package_version": "0.26.2",
+    "documentation_version": "0.26.2",
+    "url": "https://pint.readthedocs.io/en/0.26.2/",
+    "version_pattern": "pint ([0-9.]+) documentation"
+  },
+  "scipy": {
+    "description": "Optimization, integration, statistics, signals, and sparse matrices.",
+    "package_version": "1.18.1",
+    "documentation_version": "1.18.0",
+    "url": "https://docs.scipy.org/doc/scipy/",
+    "archive_url": "https://docs.scipy.org/doc/scipy/scipy-html-1.18.0.zip",
+    "version_pattern": "SciPy v([0-9.]+) Manual",
+    "paths": ["tutorial/", "reference/"],
+    "note": "Upstream's published manual is 1.18.0; the installed package is 1.18.1. Use pydoc for exact installed API help."
+  },
+  "sympy": {
+    "description": "Symbolic algebra, calculus, equation solving, and mechanics.",
+    "package_version": "1.14.0",
+    "documentation_version": "1.14.0",
+    "url": "https://docs.sympy.org/latest/",
+    "version_pattern": "SymPy ([0-9.]+) documentation",
+    "paths": ["install.html", "tutorials/", "guides/", "explanation/", "modules/"]
+  },
+  "pydantic": {
+    "description": "Typed input validation, JSON serialization, and JSON Schema.",
+    "entry": "concepts/models/index.md",
+    "package_version": "2.14.3",
+    "documentation_version": "2.14.3",
+    "url": "https://pydantic.dev/docs/validation/latest/",
+    "version_pattern": "Documentation for version:\\s*v([0-9]+(?:\\.[0-9]+)+)",
+    "format": "markdown",
+    "paths": ["get-started/", "concepts/", "api/pydantic/", "api/pydantic-core/", "examples/", "internals/"]
+  },
+  "openpyxl": {
+    "description": "Reading, writing, and formatting Excel workbooks.",
+    "package_version": "3.1.5",
+    "documentation_version": "3.1.3",
+    "url": "https://openpyxl.readthedocs.io/en/stable/",
+    "version_pattern": "openpyxl ([0-9.]+) documentation",
+    "note": "Upstream's stable manual is 3.1.3; the installed package is 3.1.5. Use pydoc for exact installed API help."
+  },
+  "bash": {
+    "description": "GNU Bash reference: shell syntax, expansion, redirection, builtins, and scripting.",
+    "documentation_version": "5.3",
+    "url": "https://www.gnu.org/software/bash/manual/bash.txt",
+    "version_pattern": "Bash shell \\(version ([0-9.]+),",
+    "format": "text",
+    "encoding": "utf-8",
+    "entry": "bash.txt",
+    "note": "This upstream manual may describe newer Bash features than the installed shell. Use help BUILTIN for installed builtin help."
+  },
+  "abs-guide": {
+    "description": "Advanced Bash-Scripting Guide: shell scripting tutorial, techniques, and worked examples.",
+    "documentation_version": "10",
+    "url": "https://tldp.org/LDP/abs/abs-guide.txt.gz",
+    "version_pattern": "(?m)^   Revision ([0-9]+)  10 Mar 2014",
+    "format": "text",
+    "encoding": "iso-8859-1",
+    "entry": "abs-guide.txt",
+    "note": "Last updated March 2014; examples can require external programs that are not installed."
+  }
+}

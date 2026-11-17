@@ -46,6 +46,9 @@ dev = [
     "check-jsonschema == 0.39.0",  # pulls in https://python-jsonschema.readthedocs.io/
 ]
 [project.optional-dependencies]
+docs = [
+    "beautifulsoup4 == 4.15.0",
+]
 cli = [
     "termcolor == 3.3.0",
     "prompt-toolkit == 3.0.53",

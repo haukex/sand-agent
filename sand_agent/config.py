@@ -62,6 +62,12 @@ class AgentConfig(ConfigModel):
         'Before writing substantial code, check /work for scripts to reuse or adapt. '
         'Prefer saving substantial, reusable scripts as files; keep short scratch code in tool calls. '
         'Report errors that affect the result or require attention.\n'
+        # Documentation
+        'For documentation and manuals, first run `cat /opt/docs/README.md` before any directory '
+        'listing or search. If present, follow its indexes, keep searches within the relevant '
+        'manual under /opt/docs, and read bounded sections with sed. '
+        'Use `pydoc PACKAGE.OBJECT` (e.g. `pydoc json.loads`) for installed Python API '
+        'signatures and docstrings, or when offline manuals are unavailable.\n'
         # Google's model guidance recommends keeping useful cross-turn plans and findings as concise ordinary-text summaries.
         'When work is likely to continue across user turns, include a concise status '
         'summary in ordinary response text (if the output format permits it). Capture '

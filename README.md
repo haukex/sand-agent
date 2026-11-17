@@ -45,6 +45,96 @@ runtime. The image must contain Python and Bash; the runner only uses images alr
 `llm.api_key_env` to an environment variable name to read a key from that variable
 instead of `llm.api_key`. A missing variable fails at agent construction.
 
+For a sandbox with scientific/data-analysis packages and offline Python, package,
+and Bash manuals, build the bundled image:
+
+```sh
+make sandbox-image
+```
+
+Then set `sandbox.image` to `'sand-agent-box:latest'` in your configuration file.
+The image is based on `python:3.13-trixie`; its dependencies are listed in
+`sandbox/requirements.txt`. Matplotlib uses a headless backend and stores its
+cache under `/tmp` so plotting works with the sandbox's read-only root filesystem.
+
+The build installs searchable UTF-8 text and Markdown manuals under `/opt/docs`.
+Start with `/opt/docs/README.md`, then use each manual's `PAGES.tsv` and, where
+available, `SYMBOLS.tsv` to find relevant pages. For example:
+
+```sh
+cat /opt/docs/README.md
+grep -n 'read_csv' /opt/docs/pandas/SYMBOLS.tsv
+sed -n '1,160p' /opt/docs/python/library/json.txt
+```
+
+Use bounded reads for large pages: tool output defaults to a 64 KiB limit.
+The default/example system prompts point to this index; existing customized
+prompts can add the same instruction. Documentation may cover optional features
+whose dependencies are not installed. API docstrings remain available through
+`pydoc PACKAGE.OBJECT` for help matching the installed package exactly.
+
+The collection also includes the GNU Bash reference manual at
+`/opt/docs/bash/bash.txt` and the Advanced Bash-Scripting Guide at
+`/opt/docs/abs-guide/abs-guide.txt`. These use upstream text downloads, retaining
+their complete contents and license notices. The Bash text is decoded as UTF-8;
+the compressed ABS Guide is decompressed and converted from Latin-1 to UTF-8.
+The index records the installed Bash version and notes that the GNU manual
+covers Bash 5.3 while the ABS Guide was last updated in March 2014.
+
+The documentation cache lives on the host at `~/.cache/sand-agent-docs`, including
+downloads, converted package manuals, and completed manual bundles. It survives
+Docker build-cache pruning and can be copied to another machine. Override the
+location with `DOCS_CACHE_DIR`. Namespace `1` is used by default.
+
+The build first prepares a documentation-tools image, then generates any missing
+manual bundle in a temporary container with the host cache mounted read/write.
+This preserves successful downloads even if generation is interrupted. Container
+files are written with your UID/GID. Completed bundles are keyed by the generator,
+requirements, source configuration, Python/Bash/Pandoc versions, and converter
+dependencies. The final image consumes the finished manuals as a separate, small
+build context; raw downloads, Pandoc, and Beautiful Soup stay outside that image.
+Unchanged builds reuse the completed host bundle and Docker layers.
+
+To deliberately fetch a fresh documentation snapshot, use `--refresh`, or choose
+a new namespace to retain the old snapshot:
+
+```sh
+make sandbox-image DOCS_BUILD_FLAGS=--refresh
+make sandbox-image DOCS_CACHE_VERSION=2
+```
+
+`DOCS_BUILD_FLAGS=--offline` requires an existing completed bundle and prevents
+documentation downloads. Docker may still need to obtain ordinary image/build
+dependencies if its own image cache has been pruned.
+
+`sandbox/docs-sources.json` records the reviewed package versions, documentation
+versions, URLs, scope, and text source encodings. Review it when changing
+`sandbox/requirements.txt`; the fetcher fails for unknown packages, changed pins, or unexpected documentation
+versions. SciPy and openpyxl currently publish manuals older than their package
+pins; that difference is recorded in the index and `manifest.json`, alongside
+source URLs and SHA-256 checksums. Navigation is removed, code and mathematical
+notation are preserved, and figures retain their descriptions and upstream URLs.
+Broken links returning HTTP 404/410 get explicit placeholder pages and entries
+in `UNAVAILABLE.tsv`; the index reports these gaps. Failed requests for manual
+entry points, unexpected formats, and other persistent HTTP errors fail the build.
+
+`sandbox/build_image.py` uses the sandbox files and `pyproject.toml` as the tools
+build context; the optional `docs` extra defines the Python build dependency.
+It requires Python 3.11+ on the host and supports the project's Linux/WSL setup.
+For local inspection without the tools container, install
+Pandoc and `python -m pip install -e '.[docs]'`, then run the same fetcher with a
+fresh output directory and a reusable download cache:
+
+```sh
+python sandbox/fetch_docs.py --python-version 3.13.18 --output /tmp/sand-agent-docs
+```
+
+`--packages python pint pydantic` selects a smaller set for inspection;
+`--packages bash abs-guide` selects the two shell manuals. `--refresh`
+refreshes that selection's cached downloads. `make installdeps` installs the
+optional dependency, and the ordinary lint/type checks include all sandbox
+scripts. Generated manuals and download caches should stay outside `sandbox/`.
+
 Use `--workdir DIR` to override `sandbox.workdir` for one invocation, for example
 `sandy --workdir ./work 'List the files in /work.'`. Relative paths passed to
 `--workdir` are resolved against the current directory, and `~` is expanded.

@@ -4,14 +4,14 @@
 # This file is based on https://github.com/haukex/my-py-template/blob/main/Makefile
 
 # Adapt these variables for this project:
-py_code_locs = sand_agent tests
+py_code_locs = sand_agent tests sandbox
 # Hint: $(filter-out whatever,$(py_code_locs))
 perm_checks = ./* .gitignore .vscode
 
 # The user can change the following on the command line:
 PYTHON3BIN = python
 
-.PHONY: help tasklist installdeps test build-check outdated
+.PHONY: help tasklist installdeps test build-check outdated sandbox-image
 .PHONY: smoke-checks nix-checks shellcheck ver-checks coverage unittest unittest-core clean
 test:   smoke-checks nix-checks shellcheck ver-checks coverage  ## Run all tests
 # Reminder: If the `test` target changes, make the appropriate changes to .github/workflows/tests.yml
@@ -36,6 +36,15 @@ build-check: smoke-checks
 	PYTHON3BIN="$(PYTHON3BIN)" dev/isolated-dist-test.sh "$${dist_files[0]}"
 	echo "$${dist_files[@]}"
 
+DOCKER_BUILD_FLAGS =
+DOCS_CACHE_DIR = $(HOME)/.cache/sand-agent-docs
+DOCS_CACHE_VERSION = 1
+DOCS_BUILD_FLAGS =
+sandbox-image:  ## Build the sandbox image as sand-agent-box:latest
+	@set -euxo pipefail
+	$(PYTHON3BIN) sandbox/build_image.py --cache "$(DOCS_CACHE_DIR)" --cache-version "$(DOCS_CACHE_VERSION)" \
+		$(DOCS_BUILD_FLAGS) -- $(DOCKER_BUILD_FLAGS)
+
 tasklist:	## List open tasks.
 	@set -uo pipefail
 	command grep --color=auto \
@@ -54,7 +63,7 @@ installdeps:  ## Install project dependencies
 	@set -euxo pipefail
 	$(PYTHON3BIN) -m pip install --upgrade --upgrade-strategy=eager --no-warn-script-location 'pip>=25.1'
 	# Note `--editable .` only installs this project as editable, not all deps. It also installs the project's dependencies.
-	$(PYTHON3BIN) -m pip install --upgrade --upgrade-strategy=eager --no-warn-script-location --editable '.[cli]' --group dev
+	$(PYTHON3BIN) -m pip install --upgrade --upgrade-strategy=eager --no-warn-script-location --editable '.[cli,docs]' --group dev
 	# other examples: git lfs install / npm ci
 	$(PYTHON3BIN) dev/patch_lib.py
 
