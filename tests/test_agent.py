@@ -354,7 +354,7 @@ class WorkspaceInstructionTests(AgentFixture):
         initial = chat.messages
         self.assertEqual(initial, [
             {'role': 'system', 'content': 'Custom system instructions'},
-            {'role': 'user', 'content': '# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\n'
+            {'role': 'user', 'content': '# Workspace instructions for /work\n\n<INSTRUCTIONS>\n'
                 'Use single quotes.\nKeep données intact.\n\n</INSTRUCTIONS>'},
         ])
         self.create.return_value = completion('answer')

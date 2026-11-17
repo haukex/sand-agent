@@ -178,6 +178,9 @@ class StreamingCLIOutputTests(ConsoleOutputFixture):
                 self.responses.append(stream_response({'content': 'answer'}) if streaming else
                     httpx2.Response(200, json=completion('answer').model_dump()))
                 agent = Agent(self.agent.config, client=self.client, sandbox=self.agent.sandbox)
+                chat = agent.new_chat()
+                expected = (f"Sandbox image: {agent.config.sandbox.image}\r\nHost /work: {self.workdir.resolve()}\r\n"
+                            f"Host /tmp: {chat.tmpdir.resolve()}\r\n### Assistant\r\nanswer\r\n").encode('utf-8')
                 master, slave = os.openpty()
                 with (
                     os.fdopen(master, 'rb', buffering=0) as reader,
@@ -186,11 +189,11 @@ class StreamingCLIOutputTests(ConsoleOutputFixture):
                     patch.dict('os.environ', {'NO_COLOR': '1'}, clear=True),
                     patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
                     patch('sand_agent.cli.Agent', return_value=agent),
+                    patch.object(agent, 'new_chat', return_value=chat),
                     patch('sys.argv', ['sandy', '--verbose', 'question']),
                 ):
                     main()
                     terminal.flush()
-                    expected = b'### Assistant\r\nanswer\r\n'
                     received = bytearray()
                     while len(received) < len(expected):
                         self.assertTrue(select.select([reader], [], [], 1)[0], 'Missing terminal output')
@@ -199,11 +202,15 @@ class StreamingCLIOutputTests(ConsoleOutputFixture):
 
     def test_redirected_stdout_gets_final_answer_while_stderr_streams(self) -> None:
         self.responses.append(stream_response({'reasoning_content': 'Thinking'}, {'content': 'answer'}))
+        chat = self.agent.new_chat()
+        expected = (f"Sandbox image: {self.agent.config.sandbox.image}\nHost /work: {self.workdir.resolve()}\n"
+                    f"Host /tmp: {chat.tmpdir.resolve()}\n### Reasoning\nThinking\n### Assistant\nanswer\n")
         with (
             patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
             patch('sand_agent.cli.Agent', return_value=self.agent),
+            patch.object(self.agent, 'new_chat', return_value=chat),
             patch('sys.argv', ['sandy', '--verbose', 'question']),
         ):
             main()
         self.assertEqual(self.stdout.getvalue(), 'answer\n')
-        self.assertEqual(self.stderr.getvalue(), '### Reasoning\nThinking\n### Assistant\nanswer\n')
+        self.assertEqual(self.stderr.getvalue(), expected)

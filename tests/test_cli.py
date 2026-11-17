@@ -1,4 +1,6 @@
+from collections.abc import Iterator
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 from io import StringIO
 import runpy
 from pathlib import Path
@@ -9,12 +11,14 @@ from unittest.mock import ANY, call, patch
 from docker.errors import DockerException, ImageNotFound
 from openai import omit
 from prompt_toolkit import PromptSession
-from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.input import PipeInput, create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from termcolor import can_colorize
 
-from sand_agent import AgentConfig, LLMConfig, SandboxConfig, SandboxResult
+from sand_agent import Agent, AgentConfig, LLMConfig, SandboxConfig, SandboxResult, SandboxRunner
 from sand_agent.cli import ConsoleRenderer, main
+from .test_agent import RESULT, completion, tool_call
+from .test_output import OutputFixture
 
 # spell: ignore firt appauthor
 
@@ -26,6 +30,7 @@ class CLIFixture(unittest.TestCase):
         self.stderr = self.enterContext(redirect_stderr(StringIO()))
         self.enterContext(patch('sand_agent.cli.sys.stdin.isatty', return_value=True))
         self.session = self.enterContext(patch('sand_agent.cli.PromptSession')).return_value
+        self.session.app.input.fileno.return_value = -1
         self.load = self.enterContext(patch('sand_agent.cli.AgentConfig.from_file', return_value=AgentConfig()))
         self.agent_factory = self.enterContext(patch('sand_agent.cli.Agent'))
         self.agent = self.agent_factory.return_value.__enter__.return_value
@@ -34,6 +39,9 @@ class CLIFixture(unittest.TestCase):
         )
         self.chat = self.agent.new_chat.return_value
         self.chat.last_refusal = None
+        self.chat.tmpdir = Path('/host/tmp/chat')
+        self.startup = (f"Sandbox image: python:3.13-trixie\nHost /work: {Path.home() / 'llm-work'}\n"
+                        'Host /tmp: /host/tmp/chat\n')
 
 
 class CLITests(CLIFixture):
@@ -47,7 +55,7 @@ class CLITests(CLIFixture):
         self.chat.run.assert_called_once_with('question', response_format=omit, on_message=None)
         self.agent.sandbox.run_bash.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n')
-        self.assertEqual(self.stderr.getvalue(), '')
+        self.assertEqual(self.stderr.getvalue(), self.startup)
         self.agent_factory.return_value.__exit__.assert_called_once()
 
     def test_verbose_supplies_a_renderer_without_changing_configuration(self) -> None:
@@ -203,9 +211,11 @@ class CLITests(CLIFixture):
         self.assertEqual(self.agent.mock_calls[0], call.sandbox.run_bash("python -c 'pass'"))
         self.agent.new_chat.assert_called_once()
         self.assertEqual(self.output.getvalue(), 'one\ntwo\n\n')
-        self.assertEqual(self.stderr.getvalue(), 'Checking sandbox...\nSandbox ready.\n')
+        self.assertEqual(self.stderr.getvalue(), 'Checking sandbox...\nSandbox ready.\n' + self.startup)
 
     def test_terminal_input_editing_and_history(self) -> None:
+        def send_input(pipe :PipeInput, inputs :Iterator[str]) -> None:
+            pipe.send_text(next(inputs))
         for exit_key in ('\x04', '\x03'):
             with self.subTest(exit_key=exit_key), create_pipe_input() as pipe:
                 self.output.seek(0)
@@ -213,13 +223,16 @@ class CLITests(CLIFixture):
                 self.chat.run.reset_mock()
                 self.chat.run.side_effect = ['one', 'two']
                 session = PromptSession[str](input=pipe, output=DummyOutput())
+                # Queue each answer only after its prompt starts; extra input after the first Enter must be discarded.
+                inputs = iter(['firt\x1b[D\x1b[D\x1b[Cs\naccidental\n', 'second\n', exit_key])
                 with (
                     patch('sys.argv', ['sandy']),
                     patch('sand_agent.cli.sys.stdin.isatty', return_value=True),
                     patch('sand_agent.cli.PromptSession', return_value=session) as factory,
+                    patch.object(session, 'prompt', side_effect=partial(session.prompt,
+                        pre_run=partial(send_input, pipe, inputs))),
                 ):
                     # Left twice, right once, then insert the missing 's' before the final 't'.
-                    pipe.send_text('firt\x1b[D\x1b[D\x1b[Cs\nsecond\n' + exit_key)
                     main()
                 factory.assert_called_once()
                 self.assertEqual([call.args for call in self.chat.run.call_args_list], [('first',), ('second',)])
@@ -284,6 +297,21 @@ class CLITests(CLIFixture):
 
 class MountPathCLITests(CLIFixture):
 
+    def test_startup_reports_selected_image_and_resolved_mount_paths(self) -> None:
+        for prompt_args in (['question'], []):
+            with self.subTest(prompt_args=prompt_args):
+                self.stderr.seek(0)
+                self.stderr.truncate()
+                self.load.return_value = AgentConfig(sandbox=SandboxConfig(image='custom:latest', workdir=Path('~/configured-work')))
+                self.chat.run.return_value = '{"answer":42}'
+                self.session.prompt.side_effect = ['question', EOFError]
+                with patch('sys.argv', ['sandy', '--json', '--ro-data', './données with spaces', *prompt_args]):
+                    main()
+                self.assertEqual(self.stderr.getvalue(), ('' if prompt_args else 'Checking sandbox...\nSandbox ready.\n')
+                    + f"Sandbox image: custom:latest\nHost /work: {Path.home() / 'configured-work'}\n"
+                    + f"Host /tmp: /host/tmp/chat\nHost /data (read-only): {Path.cwd() / 'données with spaces'}\n")
+        self.assertEqual(self.output.getvalue(), '{"answer":42}\n' * 2 + '\n')
+
     def test_mount_paths_override_configuration_and_resolve_paths(self) -> None:
         self.load.return_value = AgentConfig(sandbox=SandboxConfig(
             workdir=Path('/configured/workspace'), ro_data=Path('/configured/data'), runtime='runsc', time_limit=12.0))
@@ -327,6 +355,29 @@ class MountPathCLITests(CLIFixture):
             main()
         self.assertEqual(self.agent_factory.call_args.args[0].sandbox,
             self.load.return_value.sandbox.model_copy(update={'workdir': Path.cwd() / 'work', 'ro_data': Path.cwd() / 'data'}))
+
+
+class StartupPathTests(OutputFixture):
+
+    def test_reported_temporary_directory_is_used_and_cleaned_up(self) -> None:
+        def execute(_code :str, *, tmpdir :Path) -> SandboxResult:
+            self.assertTrue(tmpdir.is_dir())
+            self.assertIn(f"Host /tmp: {tmpdir.resolve()}\n", self.stderr.getvalue())
+            return RESULT
+        self.queue(False, completion(calls=[tool_call()]), completion('done'))
+        with (
+            patch.dict('os.environ', {'NO_COLOR': '1'}),
+            patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
+            patch('sand_agent.cli.Agent', side_effect=partial(Agent, client=self.client)),
+            patch.object(SandboxRunner, 'run_py', side_effect=execute) as run_py,
+            patch('sys.argv', ['sandy', 'task']),
+        ):
+            main()
+        directory = run_py.call_args.kwargs['tmpdir']
+        self.assertFalse(directory.exists())
+        self.assertIn(f"Host /work: {self.workdir}\n", self.stderr.getvalue())
+        self.assertNotIn('Host /data', self.stderr.getvalue())
+        self.assertEqual(self.stdout.getvalue(), 'done\n')
 
 
 class TerminalOutputTests(CLIFixture):
@@ -391,7 +442,7 @@ class StdinCLITests(CLIFixture):
         self.agent.sandbox.run_bash.assert_not_called()
         self.session.prompt.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n' * 2)
-        self.assertEqual(self.stderr.getvalue(), '')
+        self.assertEqual(self.stderr.getvalue(), self.startup)
 
     def test_positional_prompt_leaves_stdin_unread(self) -> None:
         self.chat.run.return_value = 'answer'

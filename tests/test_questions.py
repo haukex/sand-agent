@@ -5,6 +5,9 @@ from unittest.mock import patch
 
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.input.typeahead import store_typeahead
+from prompt_toolkit.key_binding import KeyPress
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.output import create_output
 
 from sand_agent import Agent, FunctionTool, ToolError
@@ -29,7 +32,7 @@ class QuestionsCLITests(CLIFixture):
                 self.assertEqual(tools[0].invoke(arguments), ToolError(
                     error='Invalid arguments for tool ask_user; expected JSON matching its schema'))
         self.session.prompt.assert_not_called()
-        self.assertEqual(self.stderr.getvalue(), '')
+        self.assertEqual(self.stderr.getvalue(), self.startup)
 
     def test_questions_require_terminal_stdin_before_startup(self) -> None:
         for prompt_args in ([], ['task']):
@@ -91,6 +94,7 @@ class QuestionRoundTripTests(OutputFixture):
                         patch('sand_agent.cli.PromptSession') as factory,
                         patch('sand_agent.cli.create_output', wraps=create_output) as output_factory,
                     ):
+                        factory.return_value.app.input.fileno.return_value = -1
                         factory.return_value.prompt.side_effect = [answer] if prompt_args else ['task', answer, EOFError]
                         main()
                         output_factory.assert_called_once_with(stdout=self.stderr)
@@ -115,6 +119,7 @@ class QuestionRoundTripTests(OutputFixture):
         self.queue(False, completion(calls=[call]), completion('done'))
         with create_pipe_input() as pipe, create_app_session(input=pipe):
             with patch('sys.argv', ['sandy', '--questions', 'task']):
+                store_typeahead(pipe, [KeyPress('x'), KeyPress(Keys.ControlM)])
                 # Insert the missing 's' before submitting the edited answer.
                 pipe.send_text('firt\x1b[Ds\n')
                 main()

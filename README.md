@@ -68,8 +68,11 @@ sed -n '1,160p' /opt/docs/python/library/json.txt
 ```
 
 Use bounded reads for large pages: tool output defaults to a 64 KiB limit.
-The default/example system prompts point to this index; existing customized
-prompts can add the same instruction. Documentation may cover optional features
+The default/example system prompts require reading this index first and following
+its lookup instructions; existing customized prompts can add the same instruction.
+The index explains searching, bounded reads, `pydoc` for Python APIs, and `help`
+for Bash builtins. If the index is unavailable, the prompts fall back to `pydoc`
+for Python API help. Documentation may cover optional features
 whose dependencies are not installed. API docstrings remain available through
 `pydoc PACKAGE.OBJECT` for help matching the installed package exactly.
 
@@ -160,6 +163,12 @@ sandbox execution checks Docker, Python, and Bash in the configured image. A fai
 check reports the error and exits. Piped input produces one response for the entire
 input, rather than a conversation turn for each line. Stdin input works with tools,
 `--plain`, `--verbose`, `--json`, and `--schema`.
+
+When sandbox tools are enabled, startup diagnostics on stderr show the selected
+image and the host directories mapped to `/work`, `/tmp`, and, when configured,
+read-only `/data`. The `/tmp` directory belongs to the chat and is removed on exit.
+Before each interactive `You:` or `Answer:` prompt, pending terminal input and
+buffered keystrokes are discarded, including keys typed while the model was working.
 
 Use `--plain SYSTEM_PROMPT` for a conversation with default tools disabled and a replacement
 system prompt. It also skips workspace `AGENTS.md` loading and the interactive
@@ -491,8 +500,7 @@ the workspace, the chat's temporary storage, and tool-call budgets. The runner a
 
 When default tools are enabled and the configured workspace contains a non-empty UTF-8
 `AGENTS.md`, each new chat loads it as a separate user message before the task,
-using the instruction wrapper
-documented in the [OpenAI Codex prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide#using-agentsmd).
+headed `Workspace instructions for /work` and enclosed in `<INSTRUCTIONS>` tags.
 The system prompt remains separate. The instructions apply to `/work` and remain
 in that chat across turns and `reset()`; start a new chat to pick up edits to the
 file. Only the workspace root is checked; `AGENTS.md` must be a regular file, and
@@ -559,9 +567,11 @@ private from that endpoint or from anyone who can read the terminal output.
 
 Arbitrary third-party code may be deliberately hostile. For benign tasks with
 trusted inputs, LLM-generated code is less likely to be intentionally malicious;
-this is a threat-model assumption, not a security guarantee. Mistakes, adversarial
-prompts, or prompt injection through workspace files can still produce harmful
-code. Both kinds of code are treated as untrusted at the execution boundary.
+this is a threat-model assumption, not a security guarantee. The default prompt
+assumes trusted workspace content. Unexpected instructions inside files can still
+misdirect the model or lead to unwanted changes within `/work`; sandboxing does
+not prevent changes to that writable workspace. Both third-party and model-generated
+code are treated as untrusted at the execution boundary.
 
 [gVisor's `runsc`](https://gvisor.dev/docs/user_guide/quick_start/docker/)
 is [currently](https://github.com/diogovalada/gvisor-docker-desktop-windows)

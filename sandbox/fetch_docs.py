@@ -468,9 +468,14 @@ def main() -> None:
     )
     (args.output / 'README.md').write_text(
         '# Offline documentation and manuals\n\n'
-        'Use the bash tool to search and read these files. No network or documentation service is required.\n'
-        'Each manual has PAGES.tsv listing page paths and titles; HTML manuals also have SYMBOLS.tsv for API names.\n'
-        'Read bounded sections with sed: a whole manual or a large API page can exceed the tool output limit.\n'
+        'Use the `bash` tool to search and read these files. No network or documentation service is required.\n\n'
+        '1. Choose the relevant manual in the table below and check its installed/documentation versions and notes.\n'
+        '2. Use its `PAGES.tsv` (page paths and titles) and, where available, `SYMBOLS.tsv` (API names) to find relevant pages. '
+        'Keep searches within that manual under `/opt/docs`.\n'
+        "3. Read bounded sections, for example `sed -n '1,160p' FILE`. "
+        'A whole manual or a large API page can exceed the tool output limit.\n'
+        '4. For installed Python API signatures and docstrings, use `pydoc PACKAGE.OBJECT`, for example `pydoc json.loads`. '
+        'For Bash builtin help, use `help BUILTIN`, for example `help read`.\n\n'
         'Documentation can describe optional dependencies that are not installed. Figures retain captions and source URLs; images are omitted.\n\n'
         'Manual links below are relative to /opt/docs.\n\n'
         '| Package/manual | Useful for | Installed version | Documentation version | Pages | Notes |\n'
@@ -479,6 +484,7 @@ def main() -> None:
         'grep -R -l "read_parquet" /opt/docs/pandas | head\n'
         "sed -n '1,160p' /opt/docs/python/library/json.txt\n"
         'pydoc pandas.read_csv\n'
+        'help read\n'
         'grep -n "Here Documents" /opt/docs/bash/bash.txt\n'
         "sed -n '1,100p' /opt/docs/abs-guide/abs-guide.txt\n```\n\n"
         'Source URLs and SHA-256 checksums are in manifest.json. NOTICE.txt preserves upstream site attribution.\n'

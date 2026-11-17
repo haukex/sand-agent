@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import sys
+import termios
 from types import TracebackType
 from typing import Self
 
@@ -12,6 +13,7 @@ from openai.types.chat.completion_create_params import ResponseFormat
 from platformdirs import user_config_path
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import ANSI
+from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.output import create_output
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
@@ -30,12 +32,26 @@ class QuestionArguments(BaseModel):
     question :str = Field(min_length=1)
 
 
+def _read_prompt(session :PromptSession[str]) -> str:
+    # Discard both keys already read by prompt_toolkit and bytes waiting in the terminal.
+    clear_typeahead(session.app.input)
+    session.app.input.flush_keys()
+    try:
+        descriptor = session.app.input.fileno()
+        if os.isatty(descriptor):
+            termios.tcflush(descriptor, termios.TCIFLUSH)
+    except (OSError, ValueError, NotImplementedError, termios.error):
+        # Wrapped or closed input streams may not expose a usable terminal descriptor.
+        pass
+    return session.prompt()
+
+
 def _ask_user(args :QuestionArguments) -> str:
     cprint('### Question', 'light_green', attrs=['bold'])
     cprint(args.question, 'light_green')
     session :PromptSession[str] = PromptSession(ANSI(colored('Answer: ', 'light_blue', attrs=['bold'])),
         output=create_output(stdout=sys.stderr))
-    return session.prompt()
+    return _read_prompt(session)
 
 
 class ConsoleRenderer:
@@ -198,11 +214,7 @@ def main() -> None:
             'Use this tool when you need information or clarification from the user. '
             'The sole argument, "question", is the question to ask; the result is their answer.')] if args.questions else []) as agent:
         try:
-            if prompt is not None:
-                chat = agent.new_chat()
-                _run_turn(chat, prompt, response_format, verbose=args.verbose)
-                return
-            if not config.no_default_tools:
+            if prompt is None and not config.no_default_tools:
                 cprint('Checking sandbox...', 'yellow')
                 try:
                     result = agent.sandbox.run_bash("python -c 'pass'")
@@ -213,9 +225,19 @@ def main() -> None:
                     raise SystemExit(1) from ex
                 cprint('Sandbox ready.', 'green')
             chat = agent.new_chat()
+            if not config.no_default_tools:
+                cprint(f"Sandbox image: {config.sandbox.image}", 'cyan')
+                for target, directory in (
+                    ('/work', config.sandbox.workdir), ('/tmp', chat.tmpdir), ('/data (read-only)', config.sandbox.ro_data),
+                ):
+                    if directory is not None:
+                        cprint(f"Host {target}: {directory.expanduser().resolve()}", 'cyan')
+            if prompt is not None:
+                _run_turn(chat, prompt, response_format, verbose=args.verbose)
+                return
             session :PromptSession[str] = PromptSession(ANSI(colored('You: ', 'light_blue', attrs=['bold'])))
             while True:
-                prompt = session.prompt()
+                prompt = _read_prompt(session)
                 if prompt.strip():
                     _run_turn(chat, prompt, response_format, verbose=args.verbose)
         except (EOFError, KeyboardInterrupt):

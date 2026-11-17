@@ -178,7 +178,7 @@ class OutputTests(OutputFixture):
                 self.assertEqual(agent.ask('question', stream=intermediate), 'answer')
                 sent = json.loads(self.requests[-1].content)['messages']
                 self.assertEqual([message['role'] for message in sent], ['system', 'user', 'user'])
-                self.assertIn('AGENTS.md instructions for /work', sent[1]['content'])
+                self.assertIn('Workspace instructions for /work', sent[1]['content'])
                 self.assertIn('Keep workspace changes small.\n', sent[1]['content'])
                 self.assertEqual(sent[2]['content'], 'question')
 

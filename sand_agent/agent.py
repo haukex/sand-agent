@@ -289,7 +289,7 @@ class ChatSession:
         if self._workspace_instructions.strip():
             self._messages.append({
                 'role': 'user',
-                'content': f"# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\n{self._workspace_instructions}\n</INSTRUCTIONS>",
+                'content': f"# Workspace instructions for /work\n\n<INSTRUCTIONS>\n{self._workspace_instructions}\n</INSTRUCTIONS>",
             })
 
     def _complete(self, messages :list[ChatCompletionMessageParam], response_format :ResponseFormatInput,
