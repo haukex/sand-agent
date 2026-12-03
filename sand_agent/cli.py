@@ -1,9 +1,11 @@
 """Command-line access to single turns and interactive conversations."""
 
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import sys
+from tempfile import mkdtemp
 import termios
 from types import TracebackType
 from typing import Self
@@ -159,12 +161,15 @@ def _run_turn(chat :ChatSession, prompt :str, response_format :ResponseFormat|Om
     _print_answer(answer, chat, verbose=verbose)
 
 
-def main() -> None:
+def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='Chat with an LLM that can execute sandboxed Python and Bash.')
     parser.add_argument('--config', default=user_config_path('sand-agent', appauthor=False) / 'sandy.config.json5',
         help='JSON5 configuration file (default: %(default)s)')
-    parser.add_argument('--workdir', type=Path, metavar='DIR',
+    workdir_options = parser.add_mutually_exclusive_group()
+    workdir_options.add_argument('--workdir', type=Path, metavar='DIR',
         help='Override sandbox.workdir (relative to the current directory; ~ is expanded)')
+    workdir_options.add_argument('--tmp-work', action='store_true',
+        help='Use a new temporary directory for /work and retain it after exit')
     parser.add_argument('--ro-data', type=Path, metavar='DIR',
         help='Override sandbox.ro_data, mounted read-only at /data (relative to the current directory; ~ is expanded)')
     parser.add_argument('--reasoning', choices=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
@@ -178,6 +183,11 @@ def main() -> None:
     parser.add_argument('--schema', type=Path, metavar='FILE', help='JSON Schema file for the final response (implies --json)')
     parser.add_argument('--json', action='store_true', dest='json_output', help='Return any JSON object or array, or follow --schema if supplied')
     parser.add_argument('prompt', nargs='?', help='Run a single turn; omit to read redirected stdin or start an interactive terminal conversation')
+    return parser
+
+
+def main() -> None:
+    parser = _argument_parser()
     args = parser.parse_args()
     if args.plain is not None and not args.plain:
         parser.error('--plain requires a non-empty system prompt')
@@ -202,17 +212,21 @@ def main() -> None:
                 parser.error(f"Cannot load schema: {ex}")
         response_format = {'type': 'json_schema', 'json_schema': {'name': 'response', 'schema': schema}}
     config = AgentConfig.from_file(args.config)
-    for name in ('workdir', 'ro_data'):
-        if (directory := getattr(args, name)) is not None:
-            config = config.model_copy(update={'sandbox': config.sandbox.model_copy(update={name: directory.expanduser().resolve()})})
     if args.reasoning is not None:
         config = config.model_copy(update={'llm': config.llm.model_copy(update={'reasoning_effort': args.reasoning})})
     if args.plain is not None:
         config = config.model_copy(update={'no_default_tools': True, 'system_prompt': args.plain})
-    with Agent(config, tools=[FunctionTool(name='ask_user', arguments=QuestionArguments, handler=_ask_user,
-        description='Ask the user a free-form question and wait for their free-form text answer. '
-            'Use this tool when you need information or clarification from the user. '
-            'The sole argument, "question", is the question to ask; the result is their answer.')] if args.questions else []) as agent:
+    with ExitStack() as stack:
+        if args.tmp_work:
+            args.workdir = Path(mkdtemp(prefix='sandy-work-')).resolve()
+            stack.callback(cprint, f"Temporary workdir retained as {args.workdir}", 'cyan')
+        for name, directory in (('workdir', args.workdir), ('ro_data', args.ro_data)):
+            if directory is not None:
+                config = config.model_copy(update={'sandbox': config.sandbox.model_copy(update={name: directory.expanduser().resolve()})})
+        agent = stack.enter_context(Agent(config, tools=[FunctionTool(name='ask_user', arguments=QuestionArguments, handler=_ask_user,
+            description='Ask the user a free-form question and wait for their free-form text answer. '
+                'Use this tool when you need information or clarification from the user. '
+                'The sole argument, "question", is the question to ask; the result is their answer.')] if args.questions else []))
         try:
             if prompt is None and not config.no_default_tools:
                 cprint('Checking sandbox...', 'yellow')
@@ -227,11 +241,11 @@ def main() -> None:
             chat = agent.new_chat()
             if not config.no_default_tools:
                 cprint(f"Sandbox image: {config.sandbox.image}", 'cyan')
-                for target, directory in (
+                for name, directory in (
                     ('/work', config.sandbox.workdir), ('/tmp', chat.tmpdir), ('/data (read-only)', config.sandbox.ro_data),
                 ):
                     if directory is not None:
-                        cprint(f"Host {target}: {directory.expanduser().resolve()}", 'cyan')
+                        cprint(f"Host {name}: {directory.expanduser().resolve()}", 'cyan')
             if prompt is not None:
                 _run_turn(chat, prompt, response_format, verbose=args.verbose)
                 return

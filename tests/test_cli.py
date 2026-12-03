@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import ANY, call, patch
 
 from docker.errors import DockerException, ImageNotFound
+from docker.types import Mount
 from openai import omit
 from prompt_toolkit import PromptSession
 from prompt_toolkit.input import PipeInput, create_pipe_input
@@ -341,11 +342,12 @@ class MountPathCLITests(CLIFixture):
             main()
         self.agent_factory.assert_called_once_with(self.load.return_value, tools=[])
 
-    def test_mount_paths_require_a_value(self) -> None:
-        for option in ('--workdir', '--ro-data'):
-            with self.subTest(option=option), patch('sys.argv', ['sandy', option]), self.assertRaises(SystemExit) as caught:
+    def test_invalid_mount_options(self) -> None:
+        for options in (['--workdir'], ['--ro-data'], ['--workdir', './work', '--tmp-work']):
+            with self.subTest(options=options), patch('sys.argv', ['sandy', *options]), self.assertRaises(SystemExit) as caught:
                 main()
             self.assertEqual(caught.exception.code, 2)
+        self.assertIn('--tmp-work: not allowed with argument --workdir', self.stderr.getvalue())
         self.load.assert_not_called()
         self.agent_factory.assert_not_called()
 
@@ -356,28 +358,46 @@ class MountPathCLITests(CLIFixture):
         self.assertEqual(self.agent_factory.call_args.args[0].sandbox,
             self.load.return_value.sandbox.model_copy(update={'workdir': Path.cwd() / 'work', 'ro_data': Path.cwd() / 'data'}))
 
+    def test_temporary_workdir_is_reported_when_agent_startup_fails(self) -> None:
+        self.agent_factory.side_effect = RuntimeError('startup failed')
+        with TemporaryDirectory() as parent, patch('tempfile.tempdir', parent), patch('sys.argv', ['sandy', '--tmp-work', 'question']):
+            with self.assertRaisesRegex(RuntimeError, 'startup failed'):
+                main()
+            directory = self.agent_factory.call_args.args[0].sandbox.workdir
+            self.assertTrue(directory.is_dir())
+            self.assertEqual(self.stderr.getvalue(), f"Temporary workdir retained as {directory}\n")
+
 
 class StartupPathTests(OutputFixture):
 
-    def test_reported_temporary_directory_is_used_and_cleaned_up(self) -> None:
-        def execute(_code :str, *, tmpdir :Path) -> SandboxResult:
-            self.assertTrue(tmpdir.is_dir())
-            self.assertIn(f"Host /tmp: {tmpdir.resolve()}\n", self.stderr.getvalue())
+    def test_startup_reports_mounts_and_retains_temporary_workdir(self) -> None:
+        def execute(_command :list[str], *, mounts :list[Mount]) -> SandboxResult:
+            self.assertIn(f"Host /tmp: {mounts[1]['Source']}\n", self.stderr.getvalue())
             return RESULT
-        self.queue(False, completion(calls=[tool_call()]), completion('done'))
-        with (
-            patch.dict('os.environ', {'NO_COLOR': '1'}),
-            patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
-            patch('sand_agent.cli.Agent', side_effect=partial(Agent, client=self.client)),
-            patch.object(SandboxRunner, 'run_py', side_effect=execute) as run_py,
-            patch('sys.argv', ['sandy', 'task']),
-        ):
-            main()
-        directory = run_py.call_args.kwargs['tmpdir']
-        self.assertFalse(directory.exists())
-        self.assertIn(f"Host /work: {self.workdir}\n", self.stderr.getvalue())
-        self.assertNotIn('Host /data', self.stderr.getvalue())
-        self.assertEqual(self.stdout.getvalue(), 'done\n')
+        for workdir_args in ([], ['--tmp-work']):
+            self.queue(False, completion(calls=[tool_call()]), completion('done'), completion('{"done":true}'))
+            with (
+                self.subTest(workdir_args=workdir_args),
+                patch('tempfile.tempdir', str(self.workdir)),
+                patch.dict('os.environ', {'NO_COLOR': '1'}),
+                patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
+                patch('sand_agent.cli.Agent', side_effect=partial(Agent, client=self.client)),
+                patch.object(SandboxRunner, '_run', side_effect=execute) as run,
+                patch('sys.argv', ['sandy', '--json', *workdir_args, 'task']),
+            ):
+                main()
+                mounts = {mount['Target']: Path(mount['Source']) for mount in run.call_args.kwargs['mounts']}
+                workdir = mounts['/work']
+                self.assertFalse(mounts['/tmp'].exists())
+                self.assertIn(f"Host /work: {workdir}\n", self.stderr.getvalue())
+                self.assertNotIn('Host /data', self.stderr.getvalue())
+                if workdir_args:
+                    self.assertEqual(workdir.parent, self.workdir.resolve())
+                    self.assertTrue(workdir.is_dir())
+                    self.assertTrue(self.stderr.getvalue().endswith(f"Temporary workdir retained as {workdir}\n"))
+                else:
+                    self.assertEqual(workdir, self.workdir.resolve())
+        self.assertEqual(self.stdout.getvalue(), '{"done":true}\n' * 2)
 
 
 class TerminalOutputTests(CLIFixture):
