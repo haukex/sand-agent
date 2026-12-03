@@ -32,7 +32,7 @@ class QuestionsCLITests(CLIFixture):
                 self.assertEqual(tools[0].invoke(arguments), ToolError(
                     error='Invalid arguments for tool ask_user; expected JSON matching its schema'))
         self.session.prompt.assert_not_called()
-        self.assertEqual(self.stderr.getvalue(), self.startup)
+        self.assertEqual(self.stderr.getvalue(), '')
 
     def test_questions_require_terminal_stdin_before_startup(self) -> None:
         for prompt_args in ([], ['task']):
@@ -102,8 +102,10 @@ class QuestionRoundTripTests(OutputFixture):
                     self.assertEqual(self.stdout.getvalue(), expected + '\n' + ('' if prompt_args else '\n'))
                     self.assertIn(f"### Question\n{question}\n", self.stderr.getvalue())
                     first = json.loads(self.requests[request_index].content)
-                    self.assertEqual([tool['function']['name'] for tool in first['tools']],
-                        ['ask_user'] if '--plain' in flags else ['python', 'bash', 'ask_user'])
+                    names = [tool['function']['name'] for tool in first['tools']]
+                    self.assertEqual(names, ['ask_user'] if '--plain' in flags else ['python', 'bash', 'ask_user'])
+                    self.assertEqual([line for line in self.stderr.getvalue().splitlines() if line.startswith('Tools: ')],
+                        [f"Tools: {', '.join(names)}"] if '--verbose' in flags else [])
                     parameters = first['tools'][-1]['function']['parameters']
                     self.assertEqual(parameters['required'], ['question'])
                     self.assertEqual(list(parameters['properties']), ['question'])

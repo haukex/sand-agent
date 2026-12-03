@@ -180,7 +180,7 @@ class StreamingCLIOutputTests(ConsoleOutputFixture):
                 agent = Agent(self.agent.config, client=self.client, sandbox=self.agent.sandbox)
                 chat = agent.new_chat()
                 expected = (f"Sandbox image: {agent.config.sandbox.image}\r\nHost /work: {self.workdir.resolve()}\r\n"
-                            f"Host /tmp: {chat.tmpdir.resolve()}\r\n### Assistant\r\nanswer\r\n").encode('utf-8')
+                            f"Host /tmp: {chat.tmpdir.resolve()}\r\nTools: python, bash\r\n### Assistant\r\nanswer\r\n").encode('utf-8')
                 master, slave = os.openpty()
                 with (
                     os.fdopen(master, 'rb', buffering=0) as reader,
@@ -204,7 +204,7 @@ class StreamingCLIOutputTests(ConsoleOutputFixture):
         self.responses.append(stream_response({'reasoning_content': 'Thinking'}, {'content': 'answer'}))
         chat = self.agent.new_chat()
         expected = (f"Sandbox image: {self.agent.config.sandbox.image}\nHost /work: {self.workdir.resolve()}\n"
-                    f"Host /tmp: {chat.tmpdir.resolve()}\n### Reasoning\nThinking\n### Assistant\nanswer\n")
+                    f"Host /tmp: {chat.tmpdir.resolve()}\nTools: python, bash\n### Reasoning\nThinking\n### Assistant\nanswer\n")
         with (
             patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
             patch('sand_agent.cli.Agent', return_value=self.agent),

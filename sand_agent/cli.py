@@ -179,7 +179,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument('--questions', action='store_true',
         help='Enable the ask_user(question) tool for free-form questions and answers (requires terminal stdin)')
     parser.add_argument('-v', '--verbose', action='store_true',
-        help='Stream reasoning and assistant text; show prompts and tool calls/results on stderr')
+        help='Show startup diagnostics, prompts, and tool calls/results, and stream reasoning and assistant text on stderr')
     parser.add_argument('--schema', type=Path, metavar='FILE', help='JSON Schema file for the final response (implies --json)')
     parser.add_argument('--json', action='store_true', dest='json_output', help='Return any JSON object or array, or follow --schema if supplied')
     parser.add_argument('prompt', nargs='?', help='Run a single turn; omit to read redirected stdin or start an interactive terminal conversation')
@@ -229,7 +229,8 @@ def main() -> None:
                 'The sole argument, "question", is the question to ask; the result is their answer.')] if args.questions else []))
         try:
             if prompt is None and not config.no_default_tools:
-                cprint('Checking sandbox...', 'yellow')
+                if args.verbose:
+                    cprint('Checking sandbox...', 'yellow')
                 try:
                     result = agent.sandbox.run_bash("python -c 'pass'")
                     if result.exit_code or result.timed_out or result.output_limit_exceeded or result.oom_killed:
@@ -237,15 +238,18 @@ def main() -> None:
                 except Exception as ex:
                     cprint(f"Sandbox check failed: {ex}", 'red')
                     raise SystemExit(1) from ex
-                cprint('Sandbox ready.', 'green')
+                if args.verbose:
+                    cprint('Sandbox ready.', 'green')
             chat = agent.new_chat()
-            if not config.no_default_tools:
+            if args.verbose and not config.no_default_tools:
                 cprint(f"Sandbox image: {config.sandbox.image}", 'cyan')
                 for name, directory in (
                     ('/work', config.sandbox.workdir), ('/tmp', chat.tmpdir), ('/data (read-only)', config.sandbox.ro_data),
                 ):
                     if directory is not None:
                         cprint(f"Host {name}: {directory.expanduser().resolve()}", 'cyan')
+            if args.verbose:
+                cprint(f"Tools: {', '.join(tool.name for tool in agent.tools) or 'none'}", 'cyan')
             if prompt is not None:
                 _run_turn(chat, prompt, response_format, verbose=args.verbose)
                 return

@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import ANY, call, patch
 
 from docker.errors import DockerException, ImageNotFound
-from docker.types import Mount
 from openai import omit
 from prompt_toolkit import PromptSession
 from prompt_toolkit.input import PipeInput, create_pipe_input
@@ -35,14 +34,13 @@ class CLIFixture(unittest.TestCase):
         self.load = self.enterContext(patch('sand_agent.cli.AgentConfig.from_file', return_value=AgentConfig()))
         self.agent_factory = self.enterContext(patch('sand_agent.cli.Agent'))
         self.agent = self.agent_factory.return_value.__enter__.return_value
+        self.agent.tools = ()
         self.agent.sandbox.run_bash.return_value = SandboxResult(
             output='', exit_code=0, timed_out=False, output_limit_exceeded=False, oom_killed=False,
         )
         self.chat = self.agent.new_chat.return_value
         self.chat.last_refusal = None
         self.chat.tmpdir = Path('/host/tmp/chat')
-        self.startup = (f"Sandbox image: python:3.13-trixie\nHost /work: {Path.home() / 'llm-work'}\n"
-                        'Host /tmp: /host/tmp/chat\n')
 
 
 class CLITests(CLIFixture):
@@ -56,7 +54,7 @@ class CLITests(CLIFixture):
         self.chat.run.assert_called_once_with('question', response_format=omit, on_message=None)
         self.agent.sandbox.run_bash.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n')
-        self.assertEqual(self.stderr.getvalue(), self.startup)
+        self.assertEqual(self.stderr.getvalue(), '')
         self.agent_factory.return_value.__exit__.assert_called_once()
 
     def test_verbose_supplies_a_renderer_without_changing_configuration(self) -> None:
@@ -212,7 +210,7 @@ class CLITests(CLIFixture):
         self.assertEqual(self.agent.mock_calls[0], call.sandbox.run_bash("python -c 'pass'"))
         self.agent.new_chat.assert_called_once()
         self.assertEqual(self.output.getvalue(), 'one\ntwo\n\n')
-        self.assertEqual(self.stderr.getvalue(), 'Checking sandbox...\nSandbox ready.\n' + self.startup)
+        self.assertEqual(self.stderr.getvalue(), '')
 
     def test_terminal_input_editing_and_history(self) -> None:
         def send_input(pipe :PipeInput, inputs :Iterator[str]) -> None:
@@ -241,8 +239,8 @@ class CLITests(CLIFixture):
                 self.assertEqual(self.output.getvalue(), 'one\ntwo\n\n')
 
     def test_interactive_sandbox_unavailable(self) -> None:
-        for error in (DockerException('Docker unavailable'), ImageNotFound('Missing image')):
-            with self.subTest(error=error), patch('sys.argv', ['sandy']):
+        for error, flags in ((DockerException('Docker unavailable'), []), (ImageNotFound('Missing image'), ['--verbose'])):
+            with self.subTest(error=error, flags=flags), patch('sys.argv', ['sandy', *flags]):
                 self.agent_factory.reset_mock()
                 self.stderr.seek(0)
                 self.stderr.truncate()
@@ -255,7 +253,7 @@ class CLITests(CLIFixture):
                 self.agent.new_chat.assert_not_called()
                 self.chat.run.assert_not_called()
                 self.assertEqual(self.output.getvalue(), '')
-                self.assertEqual(self.stderr.getvalue(), f"Checking sandbox...\nSandbox check failed: {error}\n")
+                self.assertEqual(self.stderr.getvalue(), ('Checking sandbox...\n' if flags else '') + f"Sandbox check failed: {error}\n")
                 self.agent_factory.return_value.__exit__.assert_called_once()
 
     def test_interactive_sandbox_execution_failure(self) -> None:
@@ -298,7 +296,7 @@ class CLITests(CLIFixture):
 
 class MountPathCLITests(CLIFixture):
 
-    def test_startup_reports_selected_image_and_resolved_mount_paths(self) -> None:
+    def test_verbose_reports_selected_image_and_resolved_mount_paths(self) -> None:
         for prompt_args in (['question'], []):
             with self.subTest(prompt_args=prompt_args):
                 self.stderr.seek(0)
@@ -306,11 +304,11 @@ class MountPathCLITests(CLIFixture):
                 self.load.return_value = AgentConfig(sandbox=SandboxConfig(image='custom:latest', workdir=Path('~/configured-work')))
                 self.chat.run.return_value = '{"answer":42}'
                 self.session.prompt.side_effect = ['question', EOFError]
-                with patch('sys.argv', ['sandy', '--json', '--ro-data', './données with spaces', *prompt_args]):
+                with patch('sys.argv', ['sandy', '--verbose', '--json', '--ro-data', './données with spaces', *prompt_args]):
                     main()
                 self.assertEqual(self.stderr.getvalue(), ('' if prompt_args else 'Checking sandbox...\nSandbox ready.\n')
                     + f"Sandbox image: custom:latest\nHost /work: {Path.home() / 'configured-work'}\n"
-                    + f"Host /tmp: /host/tmp/chat\nHost /data (read-only): {Path.cwd() / 'données with spaces'}\n")
+                    + f"Host /tmp: /host/tmp/chat\nHost /data (read-only): {Path.cwd() / 'données with spaces'}\nTools: none\n")
         self.assertEqual(self.output.getvalue(), '{"answer":42}\n' * 2 + '\n')
 
     def test_mount_paths_override_configuration_and_resolve_paths(self) -> None:
@@ -371,32 +369,30 @@ class MountPathCLITests(CLIFixture):
 class StartupPathTests(OutputFixture):
 
     def test_startup_reports_mounts_and_retains_temporary_workdir(self) -> None:
-        def execute(_command :list[str], *, mounts :list[Mount]) -> SandboxResult:
-            self.assertIn(f"Host /tmp: {mounts[1]['Source']}\n", self.stderr.getvalue())
-            return RESULT
-        for workdir_args in ([], ['--tmp-work']):
-            self.queue(False, completion(calls=[tool_call()]), completion('done'), completion('{"done":true}'))
+        for flags in (['--verbose'], ['--tmp-work']):
+            self.queue('--verbose' in flags, completion(calls=[tool_call()]), completion('done'), completion('{"done":true}'))
             with (
-                self.subTest(workdir_args=workdir_args),
+                self.subTest(flags=flags),
+                redirect_stderr(StringIO()) as stderr,
                 patch('tempfile.tempdir', str(self.workdir)),
                 patch.dict('os.environ', {'NO_COLOR': '1'}),
                 patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
                 patch('sand_agent.cli.Agent', side_effect=partial(Agent, client=self.client)),
-                patch.object(SandboxRunner, '_run', side_effect=execute) as run,
-                patch('sys.argv', ['sandy', '--json', *workdir_args, 'task']),
+                patch.object(SandboxRunner, '_run', return_value=RESULT) as run,
+                patch('sys.argv', ['sandy', '--json', *flags, 'task']),
             ):
                 main()
                 mounts = {mount['Target']: Path(mount['Source']) for mount in run.call_args.kwargs['mounts']}
                 workdir = mounts['/work']
                 self.assertFalse(mounts['/tmp'].exists())
-                self.assertIn(f"Host /work: {workdir}\n", self.stderr.getvalue())
-                self.assertNotIn('Host /data', self.stderr.getvalue())
-                if workdir_args:
+                if '--tmp-work' in flags:
                     self.assertEqual(workdir.parent, self.workdir.resolve())
                     self.assertTrue(workdir.is_dir())
-                    self.assertTrue(self.stderr.getvalue().endswith(f"Temporary workdir retained as {workdir}\n"))
+                    self.assertEqual(stderr.getvalue(), f"Temporary workdir retained as {workdir}\n")
                 else:
                     self.assertEqual(workdir, self.workdir.resolve())
+                    self.assertIn(f"Host /work: {workdir}\nHost /tmp: {mounts['/tmp']}\n", stderr.getvalue())
+                    self.assertNotIn('Host /data', stderr.getvalue())
         self.assertEqual(self.stdout.getvalue(), '{"done":true}\n' * 2)
 
 
@@ -462,7 +458,7 @@ class StdinCLITests(CLIFixture):
         self.agent.sandbox.run_bash.assert_not_called()
         self.session.prompt.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n' * 2)
-        self.assertEqual(self.stderr.getvalue(), self.startup)
+        self.assertEqual(self.stderr.getvalue(), 'Tools: none\n')
 
     def test_positional_prompt_leaves_stdin_unread(self) -> None:
         self.chat.run.return_value = 'answer'

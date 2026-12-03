@@ -164,9 +164,10 @@ check reports the error and exits. Piped input produces one response for the ent
 input, rather than a conversation turn for each line. Stdin input works with tools,
 `--plain`, `--verbose`, `--json`, and `--schema`.
 
-When sandbox tools are enabled, startup diagnostics on stderr show the selected
-image and the host directories mapped to `/work`, `/tmp`, and, when configured,
-read-only `/data`. The `/tmp` directory belongs to the chat and is removed on exit.
+With `--verbose`, startup diagnostics on stderr list the tools available to the
+model. When sandbox tools are enabled, these diagnostics also show the selected
+image and the host directories mapped to `/work`, `/tmp`, and optional read-only
+`/data`. The `/tmp` directory belongs to the chat and is removed on exit.
 Before each interactive `You:` or `Answer:` prompt, pending terminal input and
 buffered keystrokes are discarded, including keys typed while the model was working.
 
