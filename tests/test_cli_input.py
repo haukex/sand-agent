@@ -14,6 +14,7 @@ from prompt_toolkit.output import DummyOutput
 from sand_agent.cli import main
 from .test_cli import CLIFixture
 
+# spell: ignore tcflush
 
 class TerminalInputTests(CLIFixture):
 

@@ -18,6 +18,7 @@ import tomllib
 
 LOG = logging.getLogger(__name__)
 
+# spell: ignore pandoc
 
 class Builder:
     def __init__(self, cache :Path, *, cache_version :str, image :str, flags :list[str], refresh :bool, offline :bool):

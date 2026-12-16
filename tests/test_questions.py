@@ -16,7 +16,7 @@ from .test_agent import RESULT, completion, tool_call
 from .test_cli import CLIFixture
 from .test_output import OutputFixture
 
-# spell: ignore firt
+# spell: ignore firt Quel fichier
 
 class QuestionsCLITests(CLIFixture):
 

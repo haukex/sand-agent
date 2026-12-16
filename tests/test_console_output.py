@@ -12,6 +12,7 @@ from sand_agent.cli import ConsoleRenderer
 from .test_agent import RESULT, completion, tool_call
 from .test_output import InterruptedStream, OutputFixture, stream_response
 
+# spell: ignore mexit
 
 class ConsoleOutputFixture(OutputFixture):
 

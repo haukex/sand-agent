@@ -16,7 +16,6 @@ from openai.types.chat.completion_create_params import ResponseFormat
 from sand_agent import Agent, AgentConfig, SandboxConfig
 from .test_agent import RESULT, completion, tool_call
 
-# spell: ignore mexit
 
 def stream_response(*deltas :dict[str, object], finish_reason :str = 'stop') -> httpx2.Response:
     choices :list[dict[str, object]] = [

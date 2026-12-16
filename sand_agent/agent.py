@@ -27,7 +27,7 @@ from .messages import MessageCallback, MessageCategory, MessageEvent, MessageKin
 from .sandbox_runner import SandboxResult, SandboxRunner
 from .tools import FunctionTool, ToolError
 
-# spell: ignore NONBLOCK RDONLY fstat
+# spell: ignore NONBLOCK RDONLY finalizer fstat
 
 ResponseFormatInput = ResponseFormat|type[BaseModel]|Omit
 

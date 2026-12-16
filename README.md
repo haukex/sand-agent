@@ -1,22 +1,22 @@
 AI Agent with Sandbox Support
 =============================
 
-This repository is largely AI-generated.
-
 A synchronous tool-calling agent for an OpenAI-compatible Chat Completions server.
 The default Python and Bash tools run code in a new restricted Docker container
 for each call. Files in the configured workspace persist, and files in `/tmp`
 persist for the chat session; interpreter and shell state do not. Application
 function tools run as synchronous Python callbacks.
 
+🤖 This repository is largely AI-generated.
+
 Requires Python 3.14+, Linux or WSL, and an LLM server. Tools require a model/server
 with function calling support. The default sandbox tools also require a reachable
 Docker daemon. Run the harness as a non-root user with Docker access when using
-the default tools. The workspace
-must exist and be writable by that user's UID/GID inside the container. With a
-remote daemon, all bind-mount paths, including the host temporary directory, must
-refer to the same directories on the daemon's host. The daemon must support memory, swap, PID, and CPU limits; the runner
-rejects unsupported daemons and discarded resource limits before starting code.
+the default tools. The workspace must exist and be writable by that user's UID/GID
+inside the container. With a remote daemon, all bind-mount paths, including the host
+temporary directory, must refer to the same directories on the daemon's host. The
+daemon must support memory, swap, PID, and CPU limits; the runner rejects unsupported
+daemons and discarded resource limits before starting code.
 
 ```sh
 python -m pip install -e '.[cli]'
@@ -41,9 +41,10 @@ Use `--config FILE` to select another configuration file. The examples use
 `--help` shows the resolved default path.
 
 Edit `config.json5` to set the server URL, model, API key, workspace, image, and
-runtime. The image must contain Python and Bash; the runner only uses images already installed in Docker. Set
-`llm.api_key_env` to an environment variable name to read a key from that variable
-instead of `llm.api_key`. A missing variable fails at agent construction.
+runtime. The image must contain Python and Bash; the runner only uses images already
+installed in Docker. Set `llm.api_key_env` to an environment variable name to read a
+key from that variable instead of `llm.api_key`. A missing variable fails at agent
+construction.
 
 For a sandbox with scientific/data-analysis packages and offline Python, package,
 and Bash manuals, build the bundled image:
@@ -112,14 +113,15 @@ dependencies if its own image cache has been pruned.
 
 `sandbox/docs-sources.json` records the reviewed package versions, documentation
 versions, URLs, scope, and text source encodings. Review it when changing
-`sandbox/requirements.txt`; the fetcher fails for unknown packages, changed pins, or unexpected documentation
-versions. SciPy and openpyxl currently publish manuals older than their package
-pins; that difference is recorded in the index and `manifest.json`, alongside
-source URLs and SHA-256 checksums. Navigation is removed, code and mathematical
-notation are preserved, and figures retain their descriptions and upstream URLs.
-Broken links returning HTTP 404/410 get explicit placeholder pages and entries
-in `UNAVAILABLE.tsv`; the index reports these gaps. Failed requests for manual
-entry points, unexpected formats, and other persistent HTTP errors fail the build.
+`sandbox/requirements.txt`; the fetcher fails for unknown packages, changed pins,
+or unexpected documentation versions. SciPy and openpyxl currently publish manuals
+older than their package pins; that difference is recorded in the index and
+`manifest.json`, alongside source URLs and SHA-256 checksums. Navigation is removed,
+code and mathematical notation are preserved, and figures retain their descriptions
+and upstream URLs. Broken links returning HTTP 404/410 get explicit placeholder
+pages and entries in `UNAVAILABLE.tsv`; the index reports these gaps. Failed
+requests for manual entry points, unexpected formats, and other persistent HTTP
+errors fail the build.
 
 `sandbox/build_image.py` uses the sandbox files and `pyproject.toml` as the tools
 build context; the optional `docs` extra defines the Python build dependency.
@@ -171,12 +173,12 @@ image and the host directories mapped to `/work`, `/tmp`, and optional read-only
 Before each interactive `You:` or `Answer:` prompt, pending terminal input and
 buffered keystrokes are discarded, including keys typed while the model was working.
 
-Use `--plain SYSTEM_PROMPT` for a conversation with default tools disabled and a replacement
-system prompt. It also skips workspace `AGENTS.md` loading and the interactive
-sandbox check, so Docker and an existing workspace are unnecessary. The system
-prompt must be non-empty. Configuration is still loaded for the model connection.
-Omit the positional question with stdin connected to a terminal to start an
-interactive plain conversation:
+Use `--plain SYSTEM_PROMPT` for a conversation with default tools disabled and a
+replacement system prompt. It also skips workspace `AGENTS.md` loading and the
+interactive sandbox check, so Docker and an existing workspace are unnecessary.
+The system prompt must be non-empty. Configuration is still loaded for the model
+connection. Omit the positional question with stdin connected to a terminal to
+start an interactive plain conversation:
 
 ```sh
 sandy --plain 'You are a concise translator.' 'Translate hello into German.'
@@ -611,4 +613,4 @@ results, following the [OpenAI function calling flow](https://developers.openai.
 `basic_test.sh` demonstrates the underlying Docker restrictions directly.
 
 
-<!-- spell: ignore installdeps scriptname termcolor userspace -->
+<!-- spell: ignore LOCALAPPDATA Matplotlib Pandoc docstrings installdeps openpyxl pydoc pyproject scriptname userspace -->

@@ -14,6 +14,7 @@
         "oderwat.indent-rainbow",
         "tamasfe.even-better-toml",
         "streetsidesoftware.code-spell-checker",
+        "katjanakosic.vscode-json5"
     ]
 }
 /* vim: set filetype=javascript ts=4 sw=4 expandtab : */

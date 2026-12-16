@@ -27,7 +27,7 @@ from zipfile import ZipFile
 
 from bs4 import BeautifulSoup, Tag
 
-# spell: ignore SANDDOCS copybtn genindex headerlink llms modindex pandoc rowspan viewcode whatsnew
+# spell: ignore SANDDOCS copybtn docstrings genindex headerlink llms modindex pandoc rowspan viewcode whatsnew
 
 LOG = logging.getLogger(__name__)
 

@@ -26,7 +26,7 @@ from .messages import MessageEvent
 from .sandbox_runner import SandboxResult
 from .tools import FunctionTool, ToolError
 
-# spell: ignore cprint appauthor
+# spell: ignore TCIFLUSH appauthor cprint tcflush
 
 class QuestionArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
