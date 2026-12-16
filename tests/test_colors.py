@@ -53,8 +53,8 @@ class ResponseColorTests(ConsoleOutputFixture):
                         self.assertFalse(self.stderr.isatty())
                         self.assertEqual(self.agent.ask('question', on_message=self.renderer), 'response')
                     self.assertEqual(self.stderr.getvalue(),
-                        '\x1b[1m\x1b[37m### Reasoning\x1b[0m\n\x1b[37mThinking\x1b[0m\n'
-                        '\x1b[1m\x1b[92m### Assistant\x1b[0m\n'
+                        '\x1b[1;37m### Reasoning\x1b[0m\n\x1b[37mThinking\x1b[0m\n'
+                        '\x1b[1;92m### Assistant\x1b[0m\n'
                         + ('\x1b[31m' if refusal else '\x1b[92m') + 'response\x1b[0m\n')
                     self.assertEqual(self.stdout.getvalue(), '')
 
@@ -101,10 +101,10 @@ class ResponseColorTests(ConsoleOutputFixture):
         with patch.dict('os.environ', {}, clear=True), patch.object(self.agent.sandbox, 'run_bash', return_value=RESULT):
             self.assertEqual(chat.run('question', on_message=self.renderer), 'done')
         output = self.stderr.getvalue()
-        self.assertIn('\x1b[1m\x1b[95m### Tool call: bash (bash-call)\x1b[0m\n', output)
+        self.assertIn('\x1b[1;95m### Tool call: bash (bash-call)\x1b[0m\n', output)
         self.assertIn('\x1b[95mcat\x1b[0m\n', output)
-        self.assertIn('\x1b[1m\x1b[95m### Stdin\x1b[0m\n\x1b[95mliteral stdin\x1b[0m\n', output)
-        self.assertIn('\x1b[1m\x1b[36m### Tool result: bash-call\x1b[0m\n\x1b[36m42\n\x1b[0m', output)
+        self.assertIn('\x1b[1;95m### Stdin\x1b[0m\n\x1b[95mliteral stdin\x1b[0m\n', output)
+        self.assertIn('\x1b[1;36m### Tool result: bash-call\x1b[0m\n\x1b[36m42\n\x1b[0m', output)
         self.assertIn('\x1b[31mTraceback: failed\n\x1b[0m\x1b[31mexit_code: 1\x1b[0m\n', output)
         self.assertIn('\x1b[95minvalid JSON\x1b[0m', output)
         self.assertIn('\x1b[93m{"error":', output)

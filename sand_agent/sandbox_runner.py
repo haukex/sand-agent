@@ -314,7 +314,7 @@ class SandboxRunner:
                     if drain_deadline is not None and time.monotonic() >= drain_deadline:
                         raise RuntimeError('Sandbox output stream did not close')
                     output.collect()
-                container.wait(timeout=self.config.docker_timeout)
+                container.wait(timeout=self.config.docker_timeout)  # pyright: ignore [reportUnknownMemberType]
             container.reload()
             return SandboxResult(
                 output=output.output.decode('utf-8', errors='replace'),

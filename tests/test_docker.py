@@ -257,7 +257,7 @@ class DockerTests(DockerFixture):
     def test_exit_race_during_output_limit(self) -> None:
         original_kill = Container.kill
         def exit_before_kill(container :Container) -> None:
-            container.wait(timeout=5)
+            container.wait(timeout=5)  # pyright: ignore [reportUnknownMemberType]
             original_kill(container)
         with patch.object(Container, 'kill', autospec=True, side_effect=exit_before_kill) as kill:
             result = SandboxRunner(SandboxConfig(workdir=self.workdir, output_limit=1024)).run_py(
