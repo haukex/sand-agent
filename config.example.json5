@@ -23,7 +23,7 @@
     ro_data: null,
     // Must already be installed in the Docker daemon; the runner never pulls images.
     // Also consider `make sandbox-image` and then setting this to `sand-agent-box:latest`.
-    image: 'python:3.13-trixie',
+    image: 'python:3.14-trixie',
     // Use 'runsc' after installing/configuring gVisor in the Docker daemon.
     runtime: null,
     time_limit: 30.0,

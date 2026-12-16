@@ -22,7 +22,7 @@ daemons and discarded resource limits before starting code.
 python -m pip install -e '.[cli]'
 cp config.example.json5 config.json5
 mkdir -p ~/llm-work
-docker pull python:3.13-trixie
+docker pull python:3.14-trixie
 python -m sand_agent --config config.json5 'List the files in /work.'
 ```
 
@@ -54,7 +54,7 @@ make sandbox-image
 ```
 
 Then set `sandbox.image` to `'sand-agent-box:latest'` in your configuration file.
-The image is based on `python:3.13-trixie`; its dependencies are listed in
+The image is based on `python:3.14-trixie`; its dependencies are listed in
 `sandbox/requirements.txt`. Matplotlib uses a headless backend and stores its
 cache under `/tmp` so plotting works with the sandbox's read-only root filesystem.
 
@@ -131,7 +131,7 @@ Pandoc and `python -m pip install -e '.[docs]'`, then run the same fetcher with 
 fresh output directory and a reusable download cache:
 
 ```sh
-python sandbox/fetch_docs.py --python-version 3.13.18 --output /tmp/sand-agent-docs
+python sandbox/fetch_docs.py --python-version 3.14.10 --output /tmp/sand-agent-docs
 ```
 
 `--packages python pint pydantic` selects a smaller set for inspection;
@@ -585,7 +585,7 @@ them as a non-root Linux or WSL user with Docker access; no AI host is required:
 
 ```sh
 make installdeps
-docker pull python:3.13-trixie
+docker pull python:3.14-trixie
 make test PYTHON3BIN=.venv3.14/bin/python
 ```
 

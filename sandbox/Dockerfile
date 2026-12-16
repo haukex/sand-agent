@@ -1,4 +1,4 @@
-FROM python:3.13-trixie AS sandbox-base
+FROM python:3.14-trixie AS sandbox-base
 
 # Render plots without a display and keep Matplotlib's cache in writable temporary storage.
 ENV MPLBACKEND=Agg \

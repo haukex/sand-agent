@@ -1,6 +1,6 @@
 """Sandbox integration tests included in normal unittest discovery.
 
-A reachable Docker daemon and an installed python:3.13-trixie image are required. No AI host is needed.
+A reachable Docker daemon and an installed python:3.14-trixie image are required. No AI host is needed.
 """
 
 import os

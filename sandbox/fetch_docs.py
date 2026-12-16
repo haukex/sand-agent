@@ -369,8 +369,8 @@ def text_manual(name :str, source :TextSource, output :Path, downloads :Download
 
 
 def python_manual(version :str, output :Path, downloads :Downloads) -> dict[str, object]:
-    if not re.fullmatch(r'3\.13\.\d+', version):
-        raise ValueError('Specify a complete Python 3.13 patch version, for example --python-version 3.13.18')
+    if not re.fullmatch(r'3\.\d+\.\d+', version):
+        raise ValueError('Specify a complete Python 3 patch version, for example --python-version 3.14.10')
     url = f"https://www.python.org/ftp/python/doc/{version}/python-{version}-docs-text.zip"
     LOG.info('python: downloading %s text manual', version)
     directory = output / 'python'
@@ -418,7 +418,7 @@ def main() -> None:
     parser.add_argument('--output', type=Path, required=True, help='Empty destination directory; /opt/docs in the image')
     parser.add_argument('--cache', type=Path, default=Path.home() / '.cache' / 'sand-agent-docs' / '1',
                         help='Persistent download cache; default: ~/.cache/sand-agent-docs/1')
-    parser.add_argument('--python-version', default=platform.python_version(), help='Full Python 3.13 version; defaults to this interpreter')
+    parser.add_argument('--python-version', default=platform.python_version(), help='Full Python 3 version; defaults to this interpreter')
     parser.add_argument('--workers', type=int, default=4, help='Parallel requests and conversions per package')
     parser.add_argument('--max-pages', type=int, default=20000, help='Fail if a package exceeds this page count')
     parser.add_argument('--packages', nargs='+', help='Only the named manuals; default: Python, all requirements, and text manuals')

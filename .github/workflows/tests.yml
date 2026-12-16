@@ -31,7 +31,7 @@ jobs:
       - name: Run nix-checks and shellcheck
         run: make nix-checks shellcheck
       - name: Prepare sandbox image
-        run: docker pull python:3.13-trixie
+        run: docker pull python:3.14-trixie
       - name: Tests and Coverage
         run: make coverage
 # spell-checker: ignore shellcheck installdeps pyproject

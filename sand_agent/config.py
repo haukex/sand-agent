@@ -29,7 +29,7 @@ class SandboxConfig(ConfigModel):
     # JSON5 paths are strings; all other configuration fields retain strict validation.
     workdir :Path = Field(default_factory=lambda: Path.home() / 'llm-work', strict=False)
     ro_data :Path|None = Field(default=None, strict=False)
-    image :str = Field(default='python:3.13-trixie', min_length=1)
+    image :str = Field(default='python:3.14-trixie', min_length=1)
     runtime :str|None = Field(default=None, min_length=1)
     time_limit :float = Field(default=30.0, gt=0, allow_inf_nan=False)
     output_limit :int = Field(default=64 * 1024, gt=0)
