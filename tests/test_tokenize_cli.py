@@ -22,7 +22,7 @@ class TokenizeCLITests(unittest.TestCase):
             for content, tokens in (('  données\nsecond line\n\n', [1, 2, 3]), ('', [])):
                 with self.subTest(content=content), patch('sys.argv', ['count-tokens']), patch('sys.stdin', StringIO(content)), \
                         redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as stderr, \
-                        patch('sand_agent.tokenize_cli.user_config_path', return_value=Path(directory)) as config_path, \
+                        patch('sand_agent.config.user_config_path', return_value=Path(directory)) as config_path, \
                         httpx2.Client(transport=httpx2.MockTransport(
                             lambda _request, tokens=tokens: httpx2.Response(200, json={'tokens': tokens}))) as http_client, \
                         patch('sand_agent.tokenize_cli.OpenAI', wraps=partial(OpenAI, http_client=http_client)), \

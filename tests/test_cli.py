@@ -201,7 +201,7 @@ class CLITests(CLIFixture):
     def test_interactive_conversation(self) -> None:
         self.chat.run.side_effect = ['one', 'two']
         self.session.prompt.side_effect = [' ', 'first', 'second', EOFError]
-        with patch('sys.argv', ['sandy']), patch('sand_agent.cli.user_config_path', return_value=Path('/user-config/sand-agent')) as config_path:
+        with patch('sys.argv', ['sandy']), patch('sand_agent.config.user_config_path', return_value=Path('/user-config/sand-agent')) as config_path:
             main()
         config_path.assert_called_once_with('sand-agent', appauthor=False)
         self.load.assert_called_once_with(Path('/user-config/sand-agent/sandy.config.json5'))

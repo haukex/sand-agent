@@ -190,7 +190,7 @@ class MessageTests(OutputFixture):
 
     def test_importing_the_library_does_not_import_terminal_packages(self) -> None:
         subprocess.run([sys.executable, '-c',
-            "import sand_agent, sys; assert not {'termcolor', 'prompt_toolkit', 'platformdirs'} & sys.modules.keys()"],
+            "import sand_agent, sys; assert not {'termcolor', 'prompt_toolkit'} & sys.modules.keys()"],
             check=True, capture_output=True)
 
 

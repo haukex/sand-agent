@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -27,6 +28,13 @@ class ConfigTests(unittest.TestCase):
         path = Path(__file__).resolve().parent.parent / 'config.example.json5'
         config = AgentConfig.from_file(path)
         self.assertEqual(config, AgentConfig())
+
+    def test_default_config_file(self) -> None:
+        with TemporaryDirectory() as directory, patch('sand_agent.config.user_config_path', return_value=Path(directory)):
+            with self.assertRaises(FileNotFoundError):
+                AgentConfig.from_file()
+            (Path(directory) / 'sandy.config.json5').write_text("{sandbox: {workdir: './work'}}", encoding='utf-8')
+            self.assertEqual(AgentConfig.from_file().sandbox.workdir, Path(directory).resolve() / 'work')
 
     def test_reasoning_effort(self) -> None:
         self.assertIsNone(LLMConfig().reasoning_effort)

@@ -27,18 +27,19 @@ python -m sand_agent --config config.json5 'List the files in /work.'
 ```
 
 Python applications can install the core library with `python -m pip install -e .`.
-The `cli` extra supplies terminal input, coloring, and CLI configuration paths;
-importing `sand_agent` does not import those terminal packages.
+The `cli` extra supplies terminal input and coloring. Importing `sand_agent`
+does not import those terminal packages.
 
-Both `sandy` and `count-tokens` use these default configuration paths:
+`AgentConfig.from_file()` loads the same default configuration file as `sandy`
+and `count-tokens`. Use `AgentConfig.default_path()` to get its location.
 
 - Linux/WSL: `~/.config/sand-agent/sandy.config.json5`, or
   `$XDG_CONFIG_HOME/sand-agent/sandy.config.json5` when `XDG_CONFIG_HOME` is set.
 - Windows: `%LOCALAPPDATA%\sand-agent\sandy.config.json5`.
 
-Use `--config FILE` to select another configuration file. The examples use
-`--config config.json5` to load `config.json5` from the current directory.
-`--help` shows the resolved default path.
+Use `AgentConfig.from_file(path)` or `--config FILE` to select another file.
+The examples use `--config config.json5` to load `config.json5` from the current
+directory. `--help` shows the resolved default path.
 
 Edit `config.json5` to set the server URL, model, API key, workspace, image, and
 runtime. The image must contain Python and Bash; the runner only uses images already

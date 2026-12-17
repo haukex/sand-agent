@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sand-agent"
 description = "AI Agent with Sandbox Support"
-version = "0.1.1"
+version = "0.1.2"
 authors = [ { name="Hauke D", email="haukex@zero-g.net" } ]
 # https://spdx.org/licenses/
 license = "GPL-3.0-or-later"
@@ -24,8 +24,9 @@ classifiers = [
 dependencies = [
     "json5 == 0.17.3",
     "pydantic == 2.14.4",
-    "openai == 3.71.0",
+    "openai == 3.72.0",
     "docker == 7.2.0",
+    "platformdirs == 4.15.1",
 ]
 [dependency-groups]
 dev = [
@@ -35,7 +36,7 @@ dev = [
     "coverage[toml] == 7.18.0",
     "coverage-simple-excludes == 1.1.1",
     "pylint == 4.2.0",
-    "mypy == 2.4.1",
+    "mypy == 2.5.0",
     "pyright == 1.1.414",
     "flake8 == 7.5.0",
     "Flake8-pyproject == 1.2.4",
@@ -43,7 +44,7 @@ dev = [
     "twine == 7.0.0 ; sys_platform == 'linux'",
     # "pyinstaller == 6.22.3",
     "check-jsonschema == 0.40.0",  # pulls in https://python-jsonschema.readthedocs.io/
-    "types-docker == 7.2.0.20261204",
+    "types-docker == 7.2.0.20261217",
 ]
 [project.optional-dependencies]
 docs = [
@@ -52,7 +53,6 @@ docs = [
 cli = [
     "termcolor == 3.4.0",
     "prompt-toolkit == 3.0.53",
-    "platformdirs == 4.15.1",
 ]
 
 [tool.setuptools]

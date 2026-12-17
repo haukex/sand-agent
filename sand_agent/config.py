@@ -4,8 +4,10 @@ from pathlib import Path
 
 import json5
 from openai.types.shared import ReasoningEffort
+from platformdirs import user_config_path
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr
 
+# spell: ignore appauthor
 
 class ConfigModel(BaseModel):
     """Reject unknown options and coercions; keep validated configuration immutable."""
@@ -71,9 +73,19 @@ class AgentConfig(ConfigModel):
         'technical details needed to resume. Distinguish verified results from assumptions.'
     ), min_length=1)
 
+    @staticmethod
+    def default_path() -> Path:
+        """Return the platform-specific path to the user's configuration file."""
+        return user_config_path('sand-agent', appauthor=False) / 'sandy.config.json5'
+
     @classmethod
-    def from_file(cls, path :str|Path) -> AgentConfig:
-        """Load UTF-8 JSON5. Resolve relative mount paths against the configuration file."""
+    def from_file(cls, path :str|Path|None = None) -> AgentConfig:
+        """Load UTF-8 JSON5 from the given path or the user's default configuration file.
+
+        Resolve relative mount paths against the configuration file.
+        """
+        if path is None:
+            path = cls.default_path()
         path = Path(path).expanduser().resolve()
         config = cls.model_validate(json5.loads(path.read_text(encoding='utf-8'), allow_duplicate_keys=False))
         paths :dict[str, Path] = {}

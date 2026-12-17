@@ -12,7 +12,6 @@ from typing import Self
 
 from openai import Omit, omit
 from openai.types.chat.completion_create_params import ResponseFormat
-from platformdirs import user_config_path
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import ANSI
 from prompt_toolkit.input.typeahead import clear_typeahead
@@ -26,7 +25,7 @@ from .messages import MessageEvent
 from .sandbox_runner import SandboxResult
 from .tools import FunctionTool, ToolError
 
-# spell: ignore TCIFLUSH appauthor cprint tcflush
+# spell: ignore TCIFLUSH cprint tcflush
 
 class QuestionArguments(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
@@ -163,7 +162,7 @@ def _run_turn(chat :ChatSession, prompt :str, response_format :ResponseFormat|Om
 
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='Chat with an LLM that can execute sandboxed Python and Bash.')
-    parser.add_argument('--config', default=user_config_path('sand-agent', appauthor=False) / 'sandy.config.json5',
+    parser.add_argument('--config', default=AgentConfig.default_path(),
         help='JSON5 configuration file (default: %(default)s)')
     workdir_options = parser.add_mutually_exclusive_group()
     workdir_options.add_argument('--workdir', type=Path, metavar='DIR',
