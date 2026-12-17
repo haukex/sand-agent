@@ -136,12 +136,14 @@ and agents to release their resources.
 ## Installation and configuration
 
 Use Python 3.14+ on Linux or WSL with an OpenAI-compatible Chat Completions
-server. Tools require function calling support. From the repository root, install
-the CLI and copy the example configuration.
+server. Tools require function calling support. With Git installed, run the
+following commands in a virtual environment to install the library and CLI,
+replacing the version number with the version you would like to install.
+For the core library alone, omit `[cli]` from the command.
 
 ```sh
-python -m pip install -e '.[cli]'
-cp config.example.json5 config.json5
+python -m pip install "sand-agent[cli]@git+https://github.com/haukex/sand-agent.git@v0.2.1"
+curl -LSsf -o config.json5 https://raw.githubusercontent.com/haukex/sand-agent/v0.2.1/config.example.json5
 ```
 
 Edit `config.json5` to set `llm.base_url`, `llm.model` and your API key. Check
@@ -153,9 +155,6 @@ mkdir -p ~/llm-work
 docker pull python:3.14-trixie
 python -m sand_agent --config config.json5 'List the files in /work.'
 ```
-
-For the core library alone, run `python -m pip install -e .`. Importing
-`sand_agent` leaves the optional terminal input and coloring packages unloaded.
 
 ### Configuration files
 
@@ -242,7 +241,7 @@ client. If you inject an `OpenAI` client via `client=`, you retain ownership.
 
 ### Workspace instructions
 
-With default tools enabled, each new chat reads a nonblank UTF-8 `AGENTS.md`
+With default tools enabled, each new chat reads a non-blank UTF-8 `AGENTS.md`
 from the workspace root only. It must be a regular file. Symlinks are rejected.
 An injected `SandboxRunner` (`sandbox=`) supplies the workspace when present.
 
@@ -499,9 +498,9 @@ unwanted changes in `/work`.
 
 ## Scientific image and offline manuals
 
-Run `make sandbox-image` and set `sandbox.image` to `'sand-agent-box:latest'`
-for a `python:3.14-trixie` image with [scientific and data-analysis
-packages](sandbox/requirements.txt) and searchable UTF-8 text and Markdown
+Run `make sandbox-image` from the repository root and set `sandbox.image` to
+`'sand-agent-box:latest'` for a `python:3.14-trixie` image with
+[scientific and data-analysis packages](sandbox/requirements.txt) and searchable UTF-8 text and Markdown
 manuals. Matplotlib uses a headless backend and caches under `/tmp` so plots
 work with a read-only root filesystem.
 
@@ -585,9 +584,10 @@ Add `--refresh` to refresh the selected downloads.
 
 ## Development
 
-Use a non-root Linux or WSL account with Docker access. The tests need the
-sandbox image but no LLM server. `make installdeps` includes the documentation
-dependency. The standard lint and type checks cover all sandbox scripts.
+Run the following commands from the repository root as a non-root Linux or WSL
+user with Docker access. The tests need the sandbox image but no LLM server.
+`make installdeps` includes the documentation dependency. The standard lint
+and type checks cover all sandbox scripts.
 
 ```sh
 make installdeps
