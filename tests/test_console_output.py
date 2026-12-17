@@ -8,7 +8,7 @@ from openai.types.chat.completion_create_params import ResponseFormat
 from termcolor import can_colorize
 
 from sand_agent import Agent, AgentConfig, AgentError, SandboxResult
-from sand_agent.cli import ConsoleRenderer
+from sand_agent.console import ConsoleRenderer
 from .test_agent import RESULT, completion, tool_call
 from .test_output import InterruptedStream, OutputFixture, stream_response
 
@@ -19,10 +19,36 @@ class ConsoleOutputFixture(OutputFixture):
     def setUp(self) -> None:
         super().setUp()
         self.enterContext(patch.dict('os.environ', {'NO_COLOR': '1'}))
-        self.renderer = ConsoleRenderer(default_tools=True)
+        self.renderer = ConsoleRenderer()
 
 
 class ConsoleOutputTests(ConsoleOutputFixture):
+
+    def test_callback_selects_streaming_and_print_answer_works_after_exit(self) -> None:
+        chat = self.agent.new_chat()
+        self.queue(True, completion('first'))
+        with ConsoleRenderer() as renderer:
+            self.assertIs(renderer.callback, renderer)
+            answer = chat.run('question', on_message=renderer.callback)
+        renderer.print_answer(answer, refusal=chat.last_refusal)
+        self.assertTrue(json.loads(self.requests[-1].content)['stream'])
+        self.assertEqual(self.stderr.getvalue(), '### Assistant\nfirst\n')
+        self.assertEqual(self.stdout.getvalue(), 'first\n')
+
+        self.queue(False, completion('second'))
+        with ConsoleRenderer(verbose=False) as renderer:
+            self.assertIsNone(renderer.callback)
+            answer = chat.run('follow-up', on_message=renderer.callback)
+        renderer.print_answer(answer)
+        self.assertFalse(json.loads(self.requests[-1].content).get('stream', False))
+        self.assertEqual(self.stderr.getvalue(), '### Assistant\nfirst\n')
+        self.assertEqual(self.stdout.getvalue(), 'first\nsecond\n')
+
+    def test_quiet_renderer_ignores_events_passed_directly(self) -> None:
+        self.queue(True, completion('answer'))
+        with ConsoleRenderer(verbose=False) as renderer:
+            self.assertEqual(self.agent.ask('question', on_message=renderer), 'answer')
+        self.assertEqual(self.stderr.getvalue(), '')
 
     def test_intermediate_messages_follow_callback(self) -> None:
         formats :list[tuple[ResponseFormat, bool]] = [

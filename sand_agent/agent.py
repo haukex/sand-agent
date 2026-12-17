@@ -77,10 +77,11 @@ class _MessageEmitter:
         self.reasoning :list[str] = []
 
     def emit(self, category :MessageCategory, text :str, *, kind :MessageKind = 'complete',
-            tool_name :str|None = None, call_id :str|None = None, result :BaseModel|None = None) -> None:
+            tool_name :str|None = None, call_id :str|None = None, is_default_tool :bool = False, result :BaseModel|None = None) -> None:
         if self.callback is not None:
             self.callback(MessageEvent(category=category, text=text, response_index=self.response_index, phase=self.phase,
-                kind=kind, tool_name=tool_name, call_id=call_id, result=result.model_copy(deep=True) if result is not None else None))
+                kind=kind, tool_name=tool_name, call_id=call_id, is_default_tool=is_default_tool,
+                result=result.model_copy(deep=True) if result is not None else None))
 
     def delta(self, category :MessageCategory, text :object) -> None:
         if isinstance(text, str) and text:
@@ -453,11 +454,11 @@ class ChatSession:
             messages.append(assistant)
             for call in calls:
                 calls_used += 1
-                output.emit('tool_call', call.function.arguments, tool_name=call.function.name, call_id=call.id)
-                result = self.client.dispatch(call, tmpdir=self.tmpdir
-                    if not self.client.config.no_default_tools and call.function.name in {'python', 'bash'} else None)
+                is_default_tool = not self.client.config.no_default_tools and call.function.name in {'python', 'bash'}
+                output.emit('tool_call', call.function.arguments, tool_name=call.function.name, call_id=call.id, is_default_tool=is_default_tool)
+                result = self.client.dispatch(call, tmpdir=self.tmpdir if is_default_tool else None)
                 content = result if isinstance(result, str) else result.model_dump_json()
-                output.emit('tool_result', content, tool_name=call.function.name, call_id=call.id,
+                output.emit('tool_result', content, tool_name=call.function.name, call_id=call.id, is_default_tool=is_default_tool,
                     result=None if isinstance(result, str) else result)
                 messages.append({
                     'role': 'tool', 'tool_call_id': call.id,

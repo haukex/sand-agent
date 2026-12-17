@@ -16,7 +16,8 @@ from prompt_toolkit.output import DummyOutput
 from termcolor import can_colorize
 
 from sand_agent import Agent, AgentConfig, LLMConfig, SandboxConfig, SandboxResult, SandboxRunner
-from sand_agent.cli import ConsoleRenderer, main
+from sand_agent.cli import main
+from sand_agent.console import ConsoleRenderer
 from .test_agent import RESULT, completion, tool_call
 from .test_output import OutputFixture
 
@@ -415,7 +416,7 @@ class TerminalOutputTests(CLIFixture):
                         patch.object(self.stderr, 'isatty', return_value=stderr_tty),
                         patch.object(self.output, 'fileno', return_value=10),
                         patch.object(self.stderr, 'fileno', return_value=11),
-                        patch('sand_agent.cli.os.path.samefile', return_value=same_terminal) as samefile,
+                        patch('sand_agent.console.os.path.samefile', return_value=same_terminal) as samefile,
                         patch('sys.argv', ['sandy', *(['--verbose'] if intermediate else []), *prompt_args]),
                     ):
                         main()
@@ -438,7 +439,7 @@ class TerminalOutputTests(CLIFixture):
                         patch.object(self.stderr, 'isatty', return_value=True),
                         patch.object(self.output, 'fileno', side_effect=error if target == 'fileno' else None, return_value=10),
                         patch.object(self.stderr, 'fileno', return_value=11),
-                        patch('sand_agent.cli.os.path.samefile', side_effect=error if target == 'samefile' else None),
+                        patch('sand_agent.console.os.path.samefile', side_effect=error if target == 'samefile' else None),
                         patch('sys.argv', ['sandy', '--verbose', 'question']),
                     ):
                         main()

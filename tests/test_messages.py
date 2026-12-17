@@ -9,7 +9,8 @@ from unittest.mock import patch
 from openai.lib.streaming.chat import ChatCompletionStream
 from pydantic import BaseModel, ValidationError
 
-from sand_agent import Agent, AgentConfig, AgentError, MessageEvent, SandboxResult
+from sand_agent import Agent, AgentConfig, AgentError, FunctionTool, MessageEvent, SandboxResult
+from sand_agent.agent import PythonArguments
 from .test_agent import RESULT, AgentFixture, completion, tool_call
 from .test_output import OutputFixture, stream_response
 
@@ -81,6 +82,7 @@ class MessageTests(OutputFixture):
             ('prompt', 'complete', 2, 'formatting'),
             ('assistant', 'delta', 2, 'formatting'), ('assistant', 'complete', 2, 'formatting'),
         ])
+        self.assertEqual([event.category for event in events if event.is_default_tool], ['tool_call', 'tool_result'])
         call_event = events[3]
         self.assertEqual(call_event.tool_name, 'python')
         self.assertEqual(call_event.text, tool_call().function.arguments)
@@ -98,6 +100,16 @@ class MessageTests(OutputFixture):
             result_event.text = 'changed'
         self.assertEqual(self.stdout.getvalue(), '')
         self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_replacements_are_not_default_tools(self) -> None:
+        events :list[MessageEvent] = []
+        with Agent(AgentConfig(no_default_tools=True), client=self.client, tools=[
+                FunctionTool(name=name, description='Echo code.', arguments=PythonArguments, handler=lambda args: args.code)
+                for name in ('python', 'bash')]) as agent:
+            self.queue(False, completion(calls=[tool_call(), tool_call(name='bash', call_id='call-2')]), completion('done'))
+            agent.ask('question', on_message=events.append, stream=False)
+        self.assertEqual([event.tool_name for event in events if event.tool_name], ['python', 'python', 'bash', 'bash'])
+        self.assertFalse(any(event.is_default_tool for event in events))
 
     def test_callback_failures_close_streams_and_preserve_history_and_completed_effects(self) -> None:
         def execute(effect :Path, _code :str, *, tmpdir :Path) -> SandboxResult:

@@ -8,7 +8,6 @@ from pydantic import BaseModel, ValidationError
 
 from sand_agent import Agent, AgentConfig, AgentError, FunctionTool, ToolError
 from sand_agent.agent import PythonArguments
-from sand_agent.cli import ConsoleRenderer
 from .test_agent import completion, tool_call
 from .test_console_output import ConsoleOutputFixture
 from .test_tools import LOOKUP_TOOL, LookupArguments, LookupResult, lookup_call
@@ -68,7 +67,6 @@ class CustomToolOutputTests(ConsoleOutputFixture):
         self.run_tool.assert_not_called()
 
     def test_results_and_replaced_default_names_use_generic_output(self) -> None:
-        self.renderer = ConsoleRenderer(default_tools=False)
         results :tuple[str|BaseModel, ...] = ('', 'text', 'données\n', LookupResult(value='clé'), ToolError(error='Missing entry'))
         for (intermediate, json_fallback), result in product(((False, False), (True, False), (True, True)), results):
             with self.subTest(intermediate=intermediate, json_fallback=json_fallback, result=result):

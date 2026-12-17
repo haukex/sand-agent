@@ -7,8 +7,6 @@ from pathlib import Path
 import sys
 from tempfile import mkdtemp
 import termios
-from types import TracebackType
-from typing import Self
 
 from openai import Omit, omit
 from openai.types.chat.completion_create_params import ResponseFormat
@@ -16,14 +14,12 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import ANSI
 from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.output import create_output
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from ._output import colored, cprint
-from .agent import Agent, BashArguments, ChatSession, PythonArguments
+from .agent import Agent, ChatSession
 from .config import AgentConfig
-from .messages import MessageEvent
-from .sandbox_runner import SandboxResult
-from .tools import FunctionTool, ToolError
+from .console import ConsoleRenderer, colored, cprint
+from .tools import FunctionTool
 
 # spell: ignore TCIFLUSH cprint tcflush
 
@@ -55,109 +51,11 @@ def _ask_user(args :QuestionArguments) -> str:
     return _read_prompt(session)
 
 
-class ConsoleRenderer:
-    """Render message snapshots as a colored transcript on stderr."""
-
-    def __init__(self, *, default_tools :bool):
-        self._default_tools = default_tools
-        self._parts :dict[str, list[str]] = {}
-        self._section :tuple[int, str]|None = None
-        self._line_open = False
-
-    def end_line(self) -> None:
-        if self._line_open:
-            print(file=sys.stderr, flush=True)
-            self._line_open = False
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, _exc_type :type[BaseException]|None, _exc_value :BaseException|None, _traceback :TracebackType|None) -> None:
-        self.end_line()
-        self._parts.clear()
-        self._section = None
-
-    def _write(self, event :MessageEvent) -> None:
-        if not event.text:
-            return
-        section = 'Reasoning' if event.category == 'reasoning' else 'Assistant'
-        # termcolor names standard ANSI white 'light_grey'; its 'white' is bright white.
-        color = 'light_grey' if event.category == 'reasoning' else 'light_green'
-        if self._section != (event.response_index, section):
-            self.end_line()
-            cprint(f"### {section}", color, attrs=['bold'])
-            self._section = (event.response_index, section)
-        cprint(event.text, 'red' if event.category == 'refusal' else color, end='')
-        self._line_open = not event.text.endswith('\n')
-
-    def __call__(self, event :MessageEvent) -> None:
-        if event.category in {'reasoning', 'assistant', 'refusal'}:
-            parts = self._parts.setdefault('reasoning' if event.category == 'reasoning' else 'assistant', [])
-            if event.kind == 'delta':
-                self._write(event)
-                parts.append(event.text)
-            else:
-                if not parts:
-                    self._write(event)
-                elif ''.join(parts) != event.text:
-                    self.end_line()
-                    cprint('CORRECTION', 'light_red')
-                    cprint(event.text, 'red' if event.category == 'refusal' else 'light_yellow',
-                        end='' if event.text.endswith('\n') else '\n')
-                if event.category != 'reasoning':
-                    self.end_line()
-                    self._parts.clear()
-                    self._section = None
-            return
-        self.end_line()
-        self._section = None
-        if event.category == 'prompt':
-            cprint('### Prompt', 'cyan', attrs=['bold'])
-            cprint(event.text, 'cyan', end='' if event.text.endswith('\n') else '\n')
-        elif event.category == 'tool_call':
-            cprint(f"### Tool call: {event.tool_name} ({event.call_id})", 'light_magenta', attrs=['bold'])
-            args = None
-            if self._default_tools and event.tool_name in {'python', 'bash'}:
-                try:
-                    args = (BashArguments if event.tool_name == 'bash' else PythonArguments).model_validate_json(event.text)
-                except ValidationError:
-                    pass
-            cprint(args.code if args is not None else event.text, 'light_magenta')
-            if isinstance(args, BashArguments) and args.stdin:
-                cprint('### Stdin', 'light_magenta', attrs=['bold'])
-                cprint(args.stdin, 'light_magenta')
-        else:
-            cprint(f"### Tool result: {event.call_id}", 'cyan', attrs=['bold'])
-            if isinstance(event.result, SandboxResult):
-                if event.result.output:
-                    cprint(event.result.output,
-                        'red' if event.result.exit_code or event.result.timed_out or event.result.output_limit_exceeded
-                        or event.result.oom_killed else 'cyan',
-                        end='' if event.result.output.endswith('\n') else '\n')
-                for field, value in event.result.model_dump(exclude={'output'}).items():
-                    if value:
-                        cprint(f"{field}: {value}", 'red')
-            else:
-                cprint(event.text, 'light_yellow' if isinstance(event.result, ToolError) else 'cyan',
-                    end='' if event.text.endswith('\n') else '\n')
-
-
-def _print_answer(answer :str, chat :ChatSession, *, verbose :bool) -> None:
-    if verbose and sys.stdout.isatty() and sys.stderr.isatty():
-        try:
-            if os.path.samefile(sys.stdout.fileno(), sys.stderr.fileno()):
-                return
-        except (OSError, ValueError):
-            # Wrapped streams may lack usable file descriptors; keep stdout in that case.
-            pass
-    cprint(answer, 'red' if chat.last_refusal else 'light_green', stderr=False)
-
-
 def _run_turn(chat :ChatSession, prompt :str, response_format :ResponseFormat|Omit, *, verbose :bool) -> None:
     # The context ends partial streamed lines even when a request fails or is interrupted.
-    with ConsoleRenderer(default_tools=not chat.client.config.no_default_tools) as renderer:
-        answer = chat.run(prompt, response_format=response_format, on_message=renderer if verbose else None)
-    _print_answer(answer, chat, verbose=verbose)
+    with ConsoleRenderer(verbose=verbose) as renderer:
+        answer = chat.run(prompt, response_format=response_format, on_message=renderer.callback)
+    renderer.print_answer(answer, refusal=chat.last_refusal)
 
 
 def _argument_parser() -> argparse.ArgumentParser:

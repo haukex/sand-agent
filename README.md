@@ -245,8 +245,8 @@ The transcript goes to stderr, including injected prompts, text accompanying too
 calls, draft answers, and final responses. Reasoning is shown when the server supplies
 `reasoning_content`; backends that omit it still work. Tool calls are displayed
 in full before execution, after their streamed arguments are assembled.
-Verbosity is a CLI option. The former `print_intermediate` configuration option
-has been removed; Python applications use an `on_message` callback instead.
+The former `print_intermediate` configuration option has been removed. Python
+applications can use `ConsoleRenderer` or supply their own `on_message` callback.
 Streaming uses the OpenAI-compatible `delta.content`, `delta.refusal`,
 and optional `delta.reasoning_content` fields, including with Gemma 4 26B-A4B
 on llama.cpp behind LiteLLM.
@@ -322,7 +322,29 @@ and `agent.ask()` removes its temporary files when the single-turn session ends.
 `Agent.dispatch()` use a fresh temporary directory per call unless a caller-owned
 `tmpdir=Path(...)` is supplied; the caller then controls its lifetime.
 
-Supply `on_message` to `chat.run()` or `agent.ask()` to observe a turn:
+To display a turn the same way as `sandy`, install the `cli` extra and use
+`ConsoleRenderer` with `chat.run()`.
+
+```python
+from sand_agent import Agent, AgentConfig
+from sand_agent.console import ConsoleRenderer
+
+with Agent(AgentConfig.from_file()) as agent, agent.new_chat() as chat:
+    with ConsoleRenderer(verbose=True) as renderer:
+        answer = chat.run('What is 2 + 2?', on_message=renderer.callback)
+    renderer.print_answer(answer, refusal=chat.last_refusal)
+```
+
+By default, `ConsoleRenderer()` streams the transcript to stderr. With
+`verbose=False`, `renderer.callback` is `None`, so the agent skips the transcript
+and leaves streaming off unless you pass `stream=True`. The context manager ends
+any partial line if the turn is interrupted. After a successful turn,
+`print_answer()` writes the returned string to stdout, skipping a duplicate
+when the verbose transcript appears on the same terminal. Redirected stdout
+always receives the full answer without color codes.
+
+To observe a turn yourself, supply an `on_message` callback to `chat.run()` or
+`agent.ask()`.
 
 ```python
 from sand_agent import MessageEvent
@@ -354,6 +376,7 @@ Each `MessageEvent` has these fields:
 | `response_index` | Zero-based model-response index within this turn; injected prompts refer to the upcoming response |
 | `phase` | `generation` or `formatting`, including prompts injected before final JSON formatting |
 | `tool_name`, `call_id` | Tool identity on call/result events, otherwise `None` |
+| `is_default_tool` | `True` for calls and results from the built-in Python and Bash tools. Custom tools with the same names and all other events have `False`. |
 | `result` | An independent snapshot of a Pydantic tool result, otherwise `None`; strings are available in `text` |
 
 `prompt` events report injected schema hints and formatting instructions. Tool

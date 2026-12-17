@@ -17,7 +17,8 @@ class MessageEvent(BaseModel):
     Response indices start at zero in each turn. Text deltas append to the current
     response; completed text is authoritative and may replace those deltas.
     A completed response does not imply that the turn has passed validation.
-    Tool-call text contains raw JSON arguments; tool-result text contains the exact
+    Tool calls and results identify built-in tools via ``is_default_tool``.
+    Tool-call text contains raw JSON arguments. Tool-result text contains the exact
     content sent to the model. Model results are also available as an independent
     snapshot in ``result`` and retain their fields when serialized.
     """
@@ -31,6 +32,7 @@ class MessageEvent(BaseModel):
     kind :MessageKind = 'complete'
     tool_name :str|None = None
     call_id :str|None = None
+    is_default_tool :bool = False
     result :SerializeAsAny[BaseModel]|None = None
 
 
