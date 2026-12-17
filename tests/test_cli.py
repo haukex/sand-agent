@@ -15,11 +15,9 @@ from prompt_toolkit.input import PipeInput, create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from termcolor import can_colorize
 
-from sand_agent import Agent, AgentConfig, LLMConfig, SandboxConfig, SandboxResult, SandboxRunner
+from sand_agent import AgentConfig, LLMConfig, SandboxConfig, SandboxResult
 from sand_agent.cli import main
 from sand_agent.console import ConsoleRenderer
-from .test_agent import RESULT, completion, tool_call
-from .test_output import OutputFixture
 
 # spell: ignore firt appauthor
 
@@ -53,7 +51,7 @@ class CLITests(CLIFixture):
         self.load.assert_called_once_with('custom.json5')
         self.agent_factory.assert_called_once_with(self.load.return_value, tools=[])
         self.chat.run.assert_called_once_with('question', response_format=omit, on_message=None)
-        self.agent.sandbox.run_bash.assert_not_called()
+        self.agent.sandbox.run_bash.assert_called_once_with("python -c 'pass'")
         self.assertEqual(self.output.getvalue(), 'answer\n')
         self.assertEqual(self.stderr.getvalue(), '')
         self.agent_factory.return_value.__exit__.assert_called_once()
@@ -281,11 +279,15 @@ class CLITests(CLIFixture):
         self.assertEqual(self.output.getvalue(), '\n')
         self.agent_factory.return_value.__exit__.assert_called_once()
 
-    def test_interrupt(self) -> None:
-        self.session.prompt.side_effect = KeyboardInterrupt
-        with patch('sys.argv', ['sandy']):
-            main()
-        self.agent_factory.return_value.__exit__.assert_called_once()
+    def test_temporary_workdir_cleanup_on_interactive_exit(self) -> None:
+        for error in (KeyboardInterrupt, EOFError):
+            with self.subTest(error=error), patch('sys.argv', ['sandy', '--tmp-work']):
+                self.agent_factory.reset_mock()
+                self.session.prompt.side_effect = error
+                main()
+                self.agent_factory.return_value.__exit__.assert_called_once()
+                self.assertFalse(self.agent_factory.call_args.args[0].sandbox.workdir.exists())
+                self.assertEqual(self.stderr.getvalue(), '')
 
     def test_module_entrypoint(self) -> None:
         with patch('sand_agent.cli.main') as entrypoint:
@@ -307,9 +309,9 @@ class MountPathCLITests(CLIFixture):
                 self.session.prompt.side_effect = ['question', EOFError]
                 with patch('sys.argv', ['sandy', '--verbose', '--json', '--ro-data', './données with spaces', *prompt_args]):
                     main()
-                self.assertEqual(self.stderr.getvalue(), ('' if prompt_args else 'Checking sandbox...\nSandbox ready.\n')
-                    + f"Sandbox image: custom:latest\nHost /work: {Path.home() / 'configured-work'}\n"
-                    + f"Host /tmp: /host/tmp/chat\nHost /data (read-only): {Path.cwd() / 'données with spaces'}\nTools: none\n")
+                self.assertEqual(self.stderr.getvalue(), 'Checking sandbox...\nSandbox ready.\n'
+                    f"Sandbox image: custom:latest\nHost /work: {Path.home() / 'configured-work'}\n"
+                    f"Host /tmp: /host/tmp/chat\nHost /data (read-only): {Path.cwd() / 'données with spaces'}\nTools: none\n")
         self.assertEqual(self.output.getvalue(), '{"answer":42}\n' * 2 + '\n')
 
     def test_mount_paths_override_configuration_and_resolve_paths(self) -> None:
@@ -342,7 +344,8 @@ class MountPathCLITests(CLIFixture):
         self.agent_factory.assert_called_once_with(self.load.return_value, tools=[])
 
     def test_invalid_mount_options(self) -> None:
-        for options in (['--workdir'], ['--ro-data'], ['--workdir', './work', '--tmp-work']):
+        for options in (['--workdir'], ['--ro-data'], ['--workdir', './work', '--tmp-work'],
+                ['--workdir', './work', '--new-work'], ['--tmp-work', '--new-work']):
             with self.subTest(options=options), patch('sys.argv', ['sandy', *options]), self.assertRaises(SystemExit) as caught:
                 main()
             self.assertEqual(caught.exception.code, 2)
@@ -357,44 +360,26 @@ class MountPathCLITests(CLIFixture):
         self.assertEqual(self.agent_factory.call_args.args[0].sandbox,
             self.load.return_value.sandbox.model_copy(update={'workdir': Path.cwd() / 'work', 'ro_data': Path.cwd() / 'data'}))
 
-    def test_temporary_workdir_is_reported_when_agent_startup_fails(self) -> None:
+    def test_workdir_lifetime_when_agent_startup_fails(self) -> None:
         self.agent_factory.side_effect = RuntimeError('startup failed')
-        with TemporaryDirectory() as parent, patch('tempfile.tempdir', parent), patch('sys.argv', ['sandy', '--tmp-work', 'question']):
-            with self.assertRaisesRegex(RuntimeError, 'startup failed'):
-                main()
-            directory = self.agent_factory.call_args.args[0].sandbox.workdir
-            self.assertTrue(directory.is_dir())
-            self.assertEqual(self.stderr.getvalue(), f"Temporary workdir retained as {directory}\n")
-
-
-class StartupPathTests(OutputFixture):
-
-    def test_startup_reports_mounts_and_retains_temporary_workdir(self) -> None:
-        for flags in (['--verbose'], ['--tmp-work']):
-            self.queue('--verbose' in flags, completion(calls=[tool_call()]), completion('done'), completion('{"done":true}'))
+        for flag in ('--new-work', '--tmp-work'):
             with (
-                self.subTest(flags=flags),
+                self.subTest(flag=flag),
+                TemporaryDirectory() as parent,
+                patch('tempfile.tempdir', parent),
                 redirect_stderr(StringIO()) as stderr,
-                patch('tempfile.tempdir', str(self.workdir)),
-                patch.dict('os.environ', {'NO_COLOR': '1'}),
-                patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),
-                patch('sand_agent.cli.Agent', side_effect=partial(Agent, client=self.client)),
-                patch.object(SandboxRunner, '_run', return_value=RESULT) as run,
-                patch('sys.argv', ['sandy', '--json', *flags, 'task']),
+                patch('sys.argv', ['sandy', flag, 'question']),
             ):
-                main()
-                mounts = {mount['Target']: Path(mount['Source']) for mount in run.call_args.kwargs['mounts']}
-                workdir = mounts['/work']
-                self.assertFalse(mounts['/tmp'].exists())
-                if '--tmp-work' in flags:
-                    self.assertEqual(workdir.parent, self.workdir.resolve())
-                    self.assertTrue(workdir.is_dir())
-                    self.assertEqual(stderr.getvalue(), f"Temporary workdir retained as {workdir}\n")
+                with self.assertRaisesRegex(RuntimeError, 'startup failed'):
+                    main()
+                directory = self.agent_factory.call_args.args[0].sandbox.workdir
+                self.assertEqual(directory.parent, Path(parent).resolve())
+                if flag == '--new-work':
+                    self.assertTrue(directory.is_dir())
+                    self.assertEqual(stderr.getvalue(), f"Temporary workdir retained as {directory}\n")
                 else:
-                    self.assertEqual(workdir, self.workdir.resolve())
-                    self.assertIn(f"Host /work: {workdir}\nHost /tmp: {mounts['/tmp']}\n", stderr.getvalue())
-                    self.assertNotIn('Host /data', stderr.getvalue())
-        self.assertEqual(self.stdout.getvalue(), '{"done":true}\n' * 2)
+                    self.assertFalse(directory.exists())
+                    self.assertEqual(stderr.getvalue(), '')
 
 
 class TerminalOutputTests(CLIFixture):
@@ -456,7 +441,7 @@ class StdinCLITests(CLIFixture):
                 self.chat.run.reset_mock()
                 main()
                 self.chat.run.assert_called_once_with(prompt, response_format=omit, on_message=ANY)
-        self.agent.sandbox.run_bash.assert_not_called()
+        self.agent.sandbox.run_bash.assert_called_once_with("python -c 'pass'")
         self.session.prompt.assert_not_called()
         self.assertEqual(self.output.getvalue(), 'answer\n' * 2)
         self.assertEqual(self.stderr.getvalue(), 'Tools: none\n')

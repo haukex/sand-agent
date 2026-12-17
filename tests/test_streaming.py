@@ -12,7 +12,7 @@ from termcolor import can_colorize
 
 from sand_agent import Agent, AgentError
 from sand_agent.cli import main
-from .test_agent import completion
+from .test_agent import RESULT, completion
 from .test_console_output import ConsoleOutputFixture
 from .test_output import stream_response
 
@@ -170,6 +170,10 @@ class StreamingOutputTests(ConsoleOutputFixture):
 
 class StreamingCLIOutputTests(ConsoleOutputFixture):
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(patch.object(self.agent.sandbox, 'run_bash', return_value=RESULT))
+
     def test_shared_terminal_displays_streamed_or_fallback_answer_once(self) -> None:
         self.addCleanup(can_colorize.cache_clear)
         can_colorize.cache_clear()
@@ -179,7 +183,8 @@ class StreamingCLIOutputTests(ConsoleOutputFixture):
                     httpx2.Response(200, json=completion('answer').model_dump()))
                 agent = Agent(self.agent.config, client=self.client, sandbox=self.agent.sandbox)
                 chat = agent.new_chat()
-                expected = (f"Sandbox image: {agent.config.sandbox.image}\r\nHost /work: {self.workdir.resolve()}\r\n"
+                expected = ('Checking sandbox...\r\nSandbox ready.\r\n'
+                            f"Sandbox image: {agent.config.sandbox.image}\r\nHost /work: {self.workdir.resolve()}\r\n"
                             f"Host /tmp: {chat.tmpdir.resolve()}\r\nTools: python, bash\r\n### Assistant\r\nanswer\r\n").encode('utf-8')
                 master, slave = os.openpty()
                 with (
@@ -203,7 +208,8 @@ class StreamingCLIOutputTests(ConsoleOutputFixture):
     def test_redirected_stdout_gets_final_answer_while_stderr_streams(self) -> None:
         self.responses.append(stream_response({'reasoning_content': 'Thinking'}, {'content': 'answer'}))
         chat = self.agent.new_chat()
-        expected = (f"Sandbox image: {self.agent.config.sandbox.image}\nHost /work: {self.workdir.resolve()}\n"
+        expected = ('Checking sandbox...\nSandbox ready.\n'
+                    f"Sandbox image: {self.agent.config.sandbox.image}\nHost /work: {self.workdir.resolve()}\n"
                     f"Host /tmp: {chat.tmpdir.resolve()}\nTools: python, bash\n### Reasoning\nThinking\n### Assistant\nanswer\n")
         with (
             patch('sand_agent.cli.AgentConfig.from_file', return_value=self.agent.config),

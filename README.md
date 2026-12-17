@@ -141,9 +141,26 @@ refreshes that selection's cached downloads. `make installdeps` installs the
 optional dependency, and the ordinary lint/type checks include all sandbox
 scripts. Generated manuals and download caches should stay outside `sandbox/`.
 
-Use `--workdir DIR` to override `sandbox.workdir` for one invocation, for example
-`sandy --workdir ./work 'List the files in /work.'`. Relative paths passed to
-`--workdir` are resolved against the current directory, and `~` is expanded.
+The CLI mounts `sandbox.workdir` (default `~/llm-work`) at `/work`. To override
+it for one invocation, choose one of these mutually exclusive options.
+
+| Option | Host directory mounted at `/work` | On exit |
+| --- | --- | --- |
+| `--workdir DIR` | Existing directory of your choice | Kept |
+| `--new-work` | New empty directory in the system temporary directory | Kept, with its path printed to stderr |
+| `--tmp-work` | New empty directory in the system temporary directory | Deleted along with its contents |
+
+The configured directory or one specified with `--workdir` must already exist
+when used. Both `--new-work` and `--tmp-work` work without it. Files in `/work`
+survive all tool calls and turns in the same invocation. The exit behavior also
+applies on errors, Ctrl-C, and Ctrl-D. Forced termination (e.g. `SIGKILL`) can
+prevent cleanup.
+
+```sh
+sandy --workdir ./work 'List the files in /work.'
+sandy --new-work 'Write a script in /work to generate Fibonacci numbers.'
+sandy --tmp-work --ro-data ./inputs 'Summarize the CSV files in /data.'
+```
 
 Set `sandbox.ro_data` or pass `--ro-data DIR` to mount an existing host directory
 at `/data` read-only, for example `sandy --ro-data ./inputs 'Summarize /data/report.txt.'`.
@@ -160,10 +177,14 @@ sandy < prompt.txt
 printf 'Hallo,\ndies ist ein test.\n' | sandy --plain 'Translate German to English.'
 ```
 
+With the default tools enabled, `sandy` checks the sandbox once at startup for
+positional prompts, redirected input, and interactive conversations. It mounts
+the selected directories and runs Python through Bash in the configured Docker
+image. If the check fails, `sandy` reports the error and exits with status 1
+before sending anything to the model.
+
 Omit the prompt with stdin connected to a terminal to start an interactive
-conversation; Ctrl-D or Ctrl-C exits. Before the first interactive prompt, a simple
-sandbox execution checks Docker, Python, and Bash in the configured image. A failed
-check reports the error and exits. Piped input produces one response for the entire
+conversation. Ctrl-D or Ctrl-C exits. Piped input produces one response for the entire
 input, rather than a conversation turn for each line. Stdin input works with tools,
 `--plain`, `--verbose`, `--json`, and `--schema`.
 
@@ -176,7 +197,7 @@ buffered keystrokes are discarded, including keys typed while the model was work
 
 Use `--plain SYSTEM_PROMPT` for a conversation with default tools disabled and a
 replacement system prompt. It also skips workspace `AGENTS.md` loading and the
-interactive sandbox check, so Docker and an existing workspace are unnecessary.
+startup sandbox check, so Docker and an existing workspace are unnecessary.
 The system prompt must be non-empty. Configuration is still loaded for the model
 connection. Omit the positional question with stdin connected to a terminal to
 start an interactive plain conversation:

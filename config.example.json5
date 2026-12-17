@@ -17,7 +17,7 @@
   },
   sandbox: {
     // Paths are relative to this configuration file. `~` is supported. Create this directory before running tools.
-    // --workdir overrides this value; CLI paths are relative to the current directory.
+    // Override with --workdir DIR (relative to the current directory), --new-work (keep), or --tmp-work (delete on exit).
     workdir: '~/llm-work',
     // Optional existing directory mounted read-only at /data; null omits this mount. --ro-data overrides this value.
     ro_data: null,

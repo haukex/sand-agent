@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sand-agent"
 description = "AI Agent with Sandbox Support"
-version = "0.2.0"
+version = "0.2.1"
 authors = [ { name="Hauke D", email="haukex@zero-g.net" } ]
 # https://spdx.org/licenses/
 license = "GPL-3.0-or-later"

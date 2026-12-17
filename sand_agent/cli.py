@@ -5,7 +5,7 @@ from contextlib import ExitStack
 import os
 from pathlib import Path
 import sys
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory
 import termios
 
 from openai import Omit, omit
@@ -65,8 +65,10 @@ def _argument_parser() -> argparse.ArgumentParser:
     workdir_options = parser.add_mutually_exclusive_group()
     workdir_options.add_argument('--workdir', type=Path, metavar='DIR',
         help='Override sandbox.workdir (relative to the current directory; ~ is expanded)')
+    workdir_options.add_argument('--new-work', action='store_true',
+        help='Create an empty directory for /work, keep it and print its path to stderr on exit')
     workdir_options.add_argument('--tmp-work', action='store_true',
-        help='Use a new temporary directory for /work and retain it after exit')
+        help='Create an empty directory for /work and delete it on exit')
     parser.add_argument('--ro-data', type=Path, metavar='DIR',
         help='Override sandbox.ro_data, mounted read-only at /data (relative to the current directory; ~ is expanded)')
     parser.add_argument('--reasoning', choices=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
@@ -114,9 +116,10 @@ def main() -> None:
     if args.plain is not None:
         config = config.model_copy(update={'no_default_tools': True, 'system_prompt': args.plain})
     with ExitStack() as stack:
-        if args.tmp_work:
-            args.workdir = Path(mkdtemp(prefix='sandy-work-')).resolve()
-            stack.callback(cprint, f"Temporary workdir retained as {args.workdir}", 'cyan')
+        if args.new_work or args.tmp_work:
+            args.workdir = Path(stack.enter_context(TemporaryDirectory(prefix='sandy-work-', delete=args.tmp_work))).resolve()
+            if args.new_work:
+                stack.callback(cprint, f"Temporary workdir retained as {args.workdir}", 'cyan')
         for name, directory in (('workdir', args.workdir), ('ro_data', args.ro_data)):
             if directory is not None:
                 config = config.model_copy(update={'sandbox': config.sandbox.model_copy(update={name: directory.expanduser().resolve()})})
@@ -125,7 +128,7 @@ def main() -> None:
                 'Use this tool when you need information or clarification from the user. '
                 'The sole argument, "question", is the question to ask; the result is their answer.')] if args.questions else []))
         try:
-            if prompt is None and not config.no_default_tools:
+            if not config.no_default_tools:
                 if args.verbose:
                     cprint('Checking sandbox...', 'yellow')
                 try:
